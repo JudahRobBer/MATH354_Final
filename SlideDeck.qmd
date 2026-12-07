@@ -5,7 +5,7 @@ author: "First Last"
 date: "December 04, 2026"
 institute: "Colgate University"
 # Bibliography Details
-bibliography: bib.bib  # Name of bib file in the same folder 
+bibliography: References.bib  # Name of bib file in the same folder 
 bibliographystyle: apa                   # Bibliography style
 format: 
   revealjs:
@@ -57,6 +57,54 @@ execute:
 #| label: load-packages
 #| echo: false
 library(tidyverse)
+```
+
+```{r}
+#| echo: false
+
+dat = read_csv("Lei26.csv")
+dat = dat |>
+  dplyr::select(resp, SID, Condition, Age, HHIncome, Race, Gender, Location, t_race) |>
+  rename(Placement = resp,
+         ID = SID,
+         SubRace = Race,
+         SubGender = Gender,
+         TargetRace = t_race) |>
+  mutate(Condition = if_else(Condition=="1", "3-House", "2-House"), #0 is primed (2 houses)
+         Placement = snakecase::to_title_case(Placement),
+         SubGender = case_when(SubGender==1 ~ "Girl", 
+                               SubGender==0 ~ "Boy",
+                               TRUE ~ "Not Reported"),
+         SubRace = case_when(SubRace=="1" ~ "Black",
+                          SubRace=="2" ~ "White", 
+                          SubRace=="3" ~ "Asian", 
+                          SubRace=="4" ~ "LatinX",
+                          SubRace=="5" ~ "Other",
+                          SubRace==""  ~ "Not Reported",
+                          grepl(x=SubRace, pattern = ",") ~ "Multiple",
+                          TRUE         ~ NA),
+          HHIncome = as.numeric(stringr::str_replace(HHIncome, pattern = ",", ""))) |>
+  mutate(Condition = factor(Condition,levels=c("3-House","2-House")),
+         Placement = factor(Placement, levels = c("Poor","Middle","Rich")),
+         TargetRace = factor(TargetRace, levels=c("White","Black","LatinX","Asian")))
+
+
+dat.regression.poor = dat |> 
+  group_by(ID, Condition, Age, Location, SubRace, TargetRace) |>
+  dplyr::summarize(n_trials   = n(),
+            Poor  = mean(Placement == "Poor"),
+            Middle = mean(Placement == "Middle"),
+            Rich  = mean(Placement == "Rich"),
+            .groups = "drop") |>
+              dplyr::select(-Middle) |>
+  pivot_longer(c(Poor, Rich),
+               values_to = "Proportion",
+               names_to = "Placement") |>
+  mutate(Placement = factor(Placement, levels = c("Poor", "Rich"))) |>
+  filter(Placement = "Poor")
+
+
+
 ```
 
 <!-- Custome LaTeX codes -->
@@ -112,6 +160,11 @@ dat <- tibble(x = rnorm(100)) |>
 ggplot(data=dat) + 
   geom_point(aes(x=x, y=y)) +
   theme_bw()
+```
+
+## peek 
+```{r}
+head(dat)
 ```
 
 ## Tables and Figures
