@@ -1,7 +1,6 @@
 ---
-title: "Data Analysis Title"
-subtitle: "Subtitle"
-author: "First Last"
+title: "Impact of Wealth Framing on Race-Wealth Stereotypes in Children"
+author: "Le Dinh, Judah Robbins Bernal"
 date: "December 04, 2026"
 institute: "Colgate University"
 # Bibliography Details
@@ -29,15 +28,15 @@ format:
       \usepackage{tikz}
       \addtobeamertemplate{title page}{}{%
         \begin{tikzpicture}[remember picture,overlay]
-          \node[anchor=north east, xshift=-0.5cm, yshift=-0.5cm] at (current page.north east) {
+          \node[anchor=south east, xshift=-0.5cm, yshift=0.5cm] at (current page.south east) {
             \includegraphics[height=3cm]{ColgateSeal.png}
           };
         \end{tikzpicture}
       }
       \addtobeamertemplate{frametitle}{}{%
         \begin{tikzpicture}[remember picture,overlay]
-          \node[anchor=north east, xshift=-0.3cm, yshift=0.05cm] at (current page.north east) {
-            \includegraphics[height=0.85cm]{ColgateSeal.png}
+          \node[anchor=north east, xshift=-0.3cm, yshift=0.5cm] at (current page.north east) {
+            \includegraphics[height=0.5cm]{ColgateSeal.png}
           };
         \end{tikzpicture}
       }
@@ -48,16 +47,27 @@ execute:
 ---
 
 ## Introduction
+
+```{=latex}
+\let\oldtightlist\tightlist
+\renewcommand{\tightlist}{\setlength{\itemsep}{0.9em}\setlength{\parskip}{0pt}}
+```
+
 * Lei. et al. (2026) ask how the magnitude of race-wealth stereotypes in children are affected by the granularity of available wealth classifications
 * In particular, they consider a 2-house (Rich, Poor), and 3-house (Rich, Middle, Poor) condition ($n = 45$, $n = 40$)
 * Children assigned to each condition are presented target children of various races (White, Black, LatinX, Asian) and instructed to classify each.
 * **Are race-wealth stereotypes reduced when a middle class is introduced?**
+
+```{=latex}
+\let\tightlist\oldtightlist
+```
 
 <!-- Some R code here to start up (needs to be on a slide...) -->
 ```{r}
 #| label: load-packages
 #| echo: false
 library(tidyverse)
+source("plotResiduals.R")
 
 # Figures blend into the slide: transparent device + plot backgrounds
 knitr::opts_chunk$set(dev.args = list(bg = "transparent"))
@@ -111,29 +121,17 @@ dat.regression.poor = dat |>
   filter(Placement == "Poor") |>
   mutate(Age_c = Age - mean(Age, na.rm = TRUE)) # centered age
 
-# Mixed conditional (McFadden) logit: on each trial the child chooses among the
-# houses available in their condition (2-House: Poor/Rich; 3-House: Poor/Middle/Rich).
-# Long format: one row per trial x available house. Rich is the reference house.
-dat.choice = dat |>
+# Proposed model: mixed-effects logistic regression on each trial's placement
+# Outcome = placed in Poor house (vs. not); random intercept per subject.
+# 2-House is the reference level so Condition terms are for 3-House, matching the slide equation.
+dat.glmm = dat |>
   filter(!is.na(Age)) |>
-  mutate(Trial = row_number(),
-         Age_c = Age - mean(Age)) |>                                   # centered age
-  cross_join(tibble(House = factor(c("Poor", "Middle", "Rich"),
-                                   levels = c("Poor", "Middle", "Rich")))) |>
-  filter(!(Condition == "2-House" & House == "Middle")) |>             # no middle house in 2-House
-  mutate(Chosen = as.integer(Placement == House),
-         poor   = as.integer(House == "Poor"),                         # house-specific constants
-         middle = as.integer(House == "Middle"))
+  mutate(Poor      = as.integer(Placement == "Poor"),
+         Age_c     = Age - mean(Age),                                  # centered age
+         Condition = fct_relevel(Condition, "2-House"))
 
-# poor:*   = log-odds of Poor vs Rich;  middle:* = log-odds of Middle vs Rich (3-House only)
-# random   = each child's own preference for Poor and Middle (vs Rich), correlated
-model.choice = mclogit::mclogit(
-  cbind(Chosen, Trial) ~ poor + poor:Condition + poor:TargetRace + poor:Condition:TargetRace +
-                         poor:Age_c + poor:Location +
-                         middle + middle:TargetRace + middle:Age_c + middle:Location,
-  random  = ~ 0 + poor + middle | ID,
-  data    = dat.choice,
-  control = mclogit::mmclogit.control(trace = FALSE))
+model.glmm = lme4::glmer(Poor ~ Condition * TargetRace + Age_c + Location + (1 | ID),
+                         family = binomial, data = dat.glmm)
 
 
 ```
@@ -357,28 +355,177 @@ bind_rows(anova.row("Age", "Age (years)"),
 
 ## Regression Considerations and Proposed Model
 
+:::{.callout-important title="Considerations" icon=false}
+1. Repeated measures
+2. Classification and proportion are not continuous on $\mathbb{R}$
+3. Wealth categories are ordinal
+:::
+
+Ignore ordinal categories, address (1) and (2) via a **mixed-effects logistic regression** available in `R` through `glmer` (@glmer).
+
+:::{.callout-tip title="Proposed Model" icon=false}
+\vspace{-1.2em}
+$$
+\begin{aligned}
+\text{logit}\, P(Y_{ij} &= \text{Poor}) = (\beta_0 + \gamma_i) + \beta_1 \text{Inc}_i + \beta_2 \text{Age}_i + \beta_3 \text{Loc}_i \\
+&+ \beta_1 x_{1ij} + \boldsymbol{\beta}_{4,5,6}^{\top} \mathbf{Race}_{ij} + \boldsymbol{\beta}_{7,8,9}^\top \left(x_{1ij} \times \mathbf{Race}_{ij}\right)
+\end{aligned}
+$$
+where $x_{1ij} = I(\text{3-house})$.
+:::
+
 ## Analysis of Fit
+
+```{r}
+#| label: glmm-sim
+#| echo: false
+
+# DHARMa simulated residuals, aggregated to subject x target race (6 trials each)
+set.seed(354)
+sim.glmm = DHARMa::simulateResiduals(model.glmm, n = 1000)
+sim.cell = DHARMa::recalculateResiduals(sim.glmm,
+                                        group = interaction(dat.glmm$ID, dat.glmm$TargetRace))
+unif.glmm = DHARMa::testUniformity(sim.cell, plot = FALSE)
+```
+
+```{r}
+#| label: glmm-influence
+#| echo: false
+#| cache: true
+#| cache.extra: !expr lme4::fixef(model.glmm)
+
+# Subject-level influence: refit leaving out one subject at a time (84 refits, ~2 min; cached)
+infl.glmm = influence(model.glmm, groups = "ID")
+```
+
+```{r}
+#| label: fig-glmm-fit
+#| fig-cap: "Left: simulated (DHARMa) residuals for the mixed-effects logistic regression. Right: subject-level Cook's distance."
+#| echo: false
+#| fig-width: 8
+#| fig-height: 3.6
+#| out-width: "90%"
+#| fig-align: center
+
+resid.glmm = tibble(resid = sim.cell$scaledResiduals,
+                    pred  = rank(sim.cell$fittedPredictedResponse, ties.method = "average") /
+                            length(sim.cell$fittedPredictedResponse))
+
+p.resid = ggplot(resid.glmm, aes(x = pred, y = resid)) +
+  geom_point(alpha = 0.3) +
+  geom_hline(yintercept = c(0.25, 0.5, 0.75),
+             linetype = "dashed", color = "grey30", linewidth = 0.5) +
+  geom_quantile(quantiles = c(0.25, 0.5, 0.75),                   # fitted quantile curves
+                formula = y ~ poly(x, 2), color = "black", linewidth = 0.8) +
+  scale_x_continuous(limits = c(0, 1)) + scale_y_continuous(limits = c(0, 1)) +
+  labs(x = "Rank-Transformed Model Predictions", y = "Uniform Residuals",
+       title = "Simulated Residuals vs. Predicted") +
+  theme_bw(base_size = 14) + theme(panel.grid.minor = element_blank())
+
+# Cook's distance per subject (style follows plotInfluence.R)
+cook.glmm = tibble(ID   = rownames(dfbetas(infl.glmm)),           # subject IDs
+                   cook = unname(cooks.distance(infl.glmm))) |>
+  mutate(obs = row_number())
+p.fix = length(lme4::fixef(model.glmm))                          # fixed effects
+n.sub = nrow(cook.glmm)                                          # subjects
+
+p.cook = ggplot(cook.glmm, aes(x = obs)) +
+  geom_linerange(aes(ymin = 0, ymax = cook)) +
+  geom_hline(yintercept = 0) +
+  geom_hline(yintercept = qf(0.10, p.fix, n.sub - p.fix), linetype = "dotted", linewidth = 0.8) +
+  geom_hline(yintercept = qf(0.50, p.fix, n.sub - p.fix), linetype = "dashed", linewidth = 0.8) +
+  labs(x = "Subject Number", y = "Cook's Distance", title = "Subject Influence") +
+  theme_bw(base_size = 14) + theme(panel.grid.minor = element_blank())
+
+patchwork::wrap_plots(p.resid, p.cook, ncol = 2) +
+  patchwork::plot_annotation(theme = bg.clear) &
+  bg.clear &
+  theme(plot.title = element_text(face = "bold", size = 13))
+```
+
+## Analysis of Fit: Random Intercept
+
+```{r}
+#| label: fig-glmm-ranef
+#| fig-cap: "Random Intercept Histo-q-q"
+#| echo: false
+#| fig-width: 5
+#| fig-height: 4
+#| out-width: "55%"
+#| fig-align: center
+
+
+
+ranef.glmm = lme4::ranef(model.glmm)$ID[, 1]                     # subject random intercepts
+
+# Normal fitted to the estimates themselves: checks shape (BLUPs are shrunk toward 0,
+# so their spread is smaller than sigma_gamma)
+histoqq(ranef.glmm, dist = "norm") +
+  scale_color_manual(values = c("Gaussian-Assumed" = "black", "Empirical" = "grey55")) +
+  labs(color = NULL) +
+  theme(legend.position = "bottom") +
+  bg.clear
+```
 
 ## Reduced Model
-
-## Analysis of Fit
 
 ## Models Agree!
 
 ## Post-Hoc Analysis
 
 ## Do Subjects Have Own-Race Bias?
+* Can we improve the predictive power of our model by including a feature capturing when Subject Race = Target Race?
 
-* **Labeling:** Give your code chunk a label starting with `fig-` or `tbl-` and add a caption using `#| fig-cap:` or `#| tbl-cap:`.
-* **Referencing:** Type `@fig-label` or `@tbl-label` in your text (e.g., "As shown in @fig-scatter, there is a positive relationship..."). Never hardcode "Figure 1" or "Table 2"!
-* All tables should be formatted (use `knitr::kable()`)
+:::: {.columns}
+::: {.column width="44%"}
+```{r}
+#| label: tbl-own-race
+#| tbl-cap: "Base model vs. Base + subject-target race match ($n = 77$)"
+#| echo: false
+#| size: "footnotesize"
 
-## Callout Boxes
-* You can highlight certain points using callout boxes:
+# Same-race indicator; subjects with no reported race are dropped from BOTH models
+dat.orb = dat.glmm |>
+  filter(!is.na(SubRace)) |>
+  mutate(SameRace = as.integer(as.character(SubRace) == as.character(TargetRace)))
 
-:::{.callout-important title="Definition" icon=false}
-This part is really important or noteworthy.
+f.reduced = Poor ~ Condition * TargetRace + Age_c + Location + (1 | ID)
+f.full    = update(f.reduced, . ~ . + SameRace)                # + own-race indicator
+
+model.reduced = lme4::glmer(f.reduced, family = binomial, data = dat.orb)
+model.full    = lme4::glmer(f.full,    family = binomial, data = dat.orb)
+
+tibble(Model = c("Base", "Base + Same Race"),
+       AIC   = c(AIC(model.reduced), AIC(model.full)),
+       BIC   = c(BIC(model.reduced), BIC(model.full))) |>
+  knitr::kable(col.names = c("Model", "AIC", "BIC"),
+               digits = 1, align = "lcc")
+```
 :::
+::: {.column width="56%"}
+```{r}
+#| label: tbl-own-race-coefs
+#| tbl-cap: "Key coefficients (log-odds of Poor) before and after adding the race-match indicator"
+#| echo: false
+#| size: "footnotesize"
+
+key.terms = c("TargetRaceBlack"                   = "Black",
+              "TargetRaceLatinX"                  = "LatinX",
+              "TargetRaceAsian"                   = "Asian",
+              "Condition3-House:TargetRaceBlack"  = "3H $\\times$ Black",
+              "Condition3-House:TargetRaceLatinX" = "3H $\\times$ LatinX",
+              "Condition3-House:TargetRaceAsian"  = "3H $\\times$ Asian")
+
+tibble(Term = unname(key.terms),
+       Base = lme4::fixef(model.reduced)[names(key.terms)],
+       Full = lme4::fixef(model.full)[names(key.terms)]) |>
+  knitr::kable(col.names = c("Term", "Base", "+ Match"), digits = 2, align = "lcc",
+               escape = FALSE)
+```
+:::
+::::
+
+AIC and BIC favor the base model, and the race coefficients are unchanged: placements reflect the target's race, not a match with the subject's.
 
 # References
 ## References{.allowframebreaks .scrollable}
