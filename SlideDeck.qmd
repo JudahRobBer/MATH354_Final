@@ -15,7 +15,7 @@ format:
     menu: true # Adds a table of contents icon
     footer: "MATH 354" # A small footer on every slide
   beamer:
-    theme: "Moloch"
+    theme: "moloch"
     header-includes: |
       \definecolor{WinterGray}{HTML}{D2D4D6}
       \definecolor{DarkMaroon}{HTML}{411217}
@@ -46,17 +46,26 @@ execute:
   warning: false
   message: false
 ---
-  
-# Introduction
 
-## Introduction Slide
-* This is an introduction slide
+## Introduction
+* Lei. et al. (2026) ask how the magnitude of race-wealth stereotypes in children are affected by the granularity of available wealth classifications
+* In particular, they consider a 2-house (Rich, Poor), and 3-house (Rich, Middle, Poor) condition ($n = 45$, $n = 40$)
+* Children assigned to each condition are presented target children of various races (White, Black, LatinX, Asian) and instructed to classify each.
+* **Are race-wealth stereotypes reduced when a middle class is introduced?**
 
 <!-- Some R code here to start up (needs to be on a slide...) -->
 ```{r}
 #| label: load-packages
 #| echo: false
 library(tidyverse)
+
+# Figures blend into the slide: transparent device + plot backgrounds
+knitr::opts_chunk$set(dev.args = list(bg = "transparent"))
+clear = element_rect(fill = "transparent", colour = NA)
+bg.clear = theme(plot.background       = clear,
+                 legend.background     = clear,
+                 legend.box.background = clear,
+                 legend.key            = clear)
 ```
 
 ```{r}
@@ -76,13 +85,11 @@ dat = dat |>
                                SubGender==0 ~ "Boy",
                                TRUE ~ "Not Reported"),
          SubRace = case_when(SubRace=="1" ~ "Black",
-                          SubRace=="2" ~ "White", 
-                          SubRace=="3" ~ "Asian", 
-                          SubRace=="4" ~ "LatinX",
-                          SubRace=="5" ~ "Other",
-                          SubRace==""  ~ "Not Reported",
+                          SubRace=="2" ~ "White",
+                          SubRace %in% c("3", "4", "5") ~ "Other",  # Asian, LatinX, Other
                           grepl(x=SubRace, pattern = ",") ~ "Multiple",
-                          TRUE         ~ NA),
+                          TRUE         ~ NA),                     # blank = not reported
+          SubRace = factor(SubRace, levels = c("White", "Black", "Multiple", "Other")),
           HHIncome = as.numeric(stringr::str_replace(HHIncome, pattern = ",", ""))) |>
   mutate(Condition = factor(Condition,levels=c("3-House","2-House")),
          Placement = factor(Placement, levels = c("Poor","Middle","Rich")),
@@ -101,8 +108,32 @@ dat.regression.poor = dat |>
                values_to = "Proportion",
                names_to = "Placement") |>
   mutate(Placement = factor(Placement, levels = c("Poor", "Rich"))) |>
-  filter(Placement = "Poor")
+  filter(Placement == "Poor") |>
+  mutate(Age_c = Age - mean(Age, na.rm = TRUE)) # centered age
 
+# Mixed conditional (McFadden) logit: on each trial the child chooses among the
+# houses available in their condition (2-House: Poor/Rich; 3-House: Poor/Middle/Rich).
+# Long format: one row per trial x available house. Rich is the reference house.
+dat.choice = dat |>
+  filter(!is.na(Age)) |>
+  mutate(Trial = row_number(),
+         Age_c = Age - mean(Age)) |>                                   # centered age
+  cross_join(tibble(House = factor(c("Poor", "Middle", "Rich"),
+                                   levels = c("Poor", "Middle", "Rich")))) |>
+  filter(!(Condition == "2-House" & House == "Middle")) |>             # no middle house in 2-House
+  mutate(Chosen = as.integer(Placement == House),
+         poor   = as.integer(House == "Poor"),                         # house-specific constants
+         middle = as.integer(House == "Middle"))
+
+# poor:*   = log-odds of Poor vs Rich;  middle:* = log-odds of Middle vs Rich (3-House only)
+# random   = each child's own preference for Poor and Middle (vs Rich), correlated
+model.choice = mclogit::mclogit(
+  cbind(Chosen, Trial) ~ poor + poor:Condition + poor:TargetRace + poor:Condition:TargetRace +
+                         poor:Age_c + poor:Location +
+                         middle + middle:TargetRace + middle:Age_c + middle:Location,
+  random  = ~ 0 + poor + middle | ID,
+  data    = dat.choice,
+  control = mclogit::mmclogit.control(trace = FALSE))
 
 
 ```
@@ -139,35 +170,204 @@ knitr::knit_hooks$set(chunk = function(x, options) {
 
 ```
 
-# Syntax Reminders
 
-## Citations
+## EDA: Placement Breakdown by Race
 
-* **Inline citations:** We use @tidyverse to do all of our data wrangling and graphical displays.
-* **Parenthetical citations:** We use the `tidyverse` package to do all of our data wrangling and graphical displays [@tidyverse].
-
-## Figures
 ```{r}
-#| label: fig-scatter
-#| fig-cap: "This is a scatterplot of randomly generated data."
+#| label: fig-placement-donuts
+#| fig-cap: "Distribution of house placements for each target race across condition."
+#| echo: false
 #| fig-width: 8
-#| fig-height: 4
+#| fig-height: 4.6
 #| fig-align: center
-set.seed(7272)
-dat <- tibble(x = rnorm(100)) |>
-  mutate(y = 3 + 2*x + rnorm(100))
 
-ggplot(data=dat) + 
-  geom_point(aes(x=x, y=y)) +
-  theme_bw()
+house.fill = c("Poor" = "grey30", "Middle" = "grey65", "Rich" = "grey92")   # dark = poor, light = rich
+house.text = c("Poor" = "white",  "Middle" = "black",  "Rich" = "black")    # label ink per fill
+
+placement.shares = dat |>
+  count(Condition, TargetRace, Placement) |>
+  group_by(Condition, TargetRace) |>
+  mutate(share = n / sum(n)) |>
+  ungroup()
+
+ggplot(placement.shares, aes(x = 2, y = share, fill = Placement)) +
+  geom_col(width = 1, color = "black", linewidth = 0.4,
+           position = position_stack(reverse = TRUE)) +       # Poor starts at 12 o'clock
+  geom_text(aes(label = scales::percent(share, accuracy = 1), color = Placement),
+            position = position_stack(vjust = 0.5, reverse = TRUE),
+            size = 3.6, show.legend = FALSE) +
+  coord_polar(theta = "y") +
+  xlim(0.9, 2.5) +                                            # inner hole
+  facet_grid(fct_rev(Condition) ~ TargetRace, switch = "y") +   # 2-House row on top
+  scale_fill_manual(values = house.fill, name = NULL) +
+  scale_color_manual(values = house.text, guide = "none") +
+  labs(x = NULL, y = NULL) +
+  theme_bw(base_size = 15) +
+  theme(legend.position = "top",
+        panel.grid = element_blank(),
+        panel.border = element_blank(),
+        axis.text = element_blank(),
+        axis.ticks = element_blank(),
+        strip.background = element_blank(),
+        strip.text = element_text(face = "bold"),
+        strip.placement = "outside",
+        panel.spacing = unit(0.2, "lines"),
+        panel.background = clear) +                         # no white squares behind donuts
+  bg.clear
 ```
 
-## peek 
+## EDA: Study Design Balance
+
 ```{r}
-head(dat)
+#| label: fig-balance
+#| fig-cap: "Distribution of subject characteristics by condition"
+#| echo: false
+#| fig-width: 10
+#| fig-height: 4.2
+#| out-width: "100%"
+#| fig-align: center
+
+# Shared encoding for condition: 3-House = black outline, 2-House = filled gray
+cond.fill  = c("3-House" = NA,      "2-House" = "grey70")
+cond.line  = c("3-House" = "black", "2-House" = "grey45")
+cond.width = c("3-House" = 0.9,     "2-House" = 0.3)
+cond.scales = list(
+  scale_fill_manual(values = cond.fill,  name = NULL, na.value = NA, breaks = names(cond.fill)),
+  scale_color_manual(values = cond.line, name = NULL, breaks = names(cond.fill)),
+  scale_linewidth_manual(values = cond.width, name = NULL, breaks = names(cond.fill)))
+
+# --- Subject race: dodged bars ---------------------------------
+race.shares = dat |>
+  distinct(ID, Condition, SubRace) |>                          # one row per child
+  filter(!is.na(SubRace)) |>
+  count(Condition, SubRace) |>
+  group_by(Condition) |>
+  mutate(share = n / sum(n)) |>
+  ungroup()
+
+p.race = ggplot(race.shares, aes(x = SubRace, y = share, fill = Condition,
+                                 color = Condition, linewidth = Condition)) +
+  geom_col(position = position_dodge2(padding = 0.1), width = 0.8) +
+  geom_text(aes(label = scales::percent(share, accuracy = 1)), color = "black",
+            position = position_dodge2(width = 0.8),
+            vjust = -0.4, size = 3.6, show.legend = FALSE) +
+  cond.scales +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 0.6),
+                     expand = expansion(mult = c(0, 0))) +
+  labs(x = NULL, y = "Percent of subjects", title = "Race") +
+  theme_bw(base_size = 15) +
+  theme(panel.grid.major.x = element_blank(),
+        panel.grid.minor   = element_blank())
+
+# --- Age and income: overlaid histograms -----------------------------------
+subjects.hist = dat |>
+  distinct(ID, Condition, Age, HHIncome) |>                    # one row per child
+  mutate(Income = HHIncome / 1000)
+
+overlay.hist = function(var, binwidth, xlab, title) {
+  d = filter(subjects.hist, !is.na(.data[[var]]))
+  ggplot(mapping = aes(x = .data[[var]], fill = Condition,
+                       color = Condition, linewidth = Condition)) +
+    geom_histogram(data = filter(d, Condition == "2-House"),    # filled bars underneath
+                   binwidth = binwidth, boundary = 0) +
+    geom_histogram(data = filter(d, Condition == "3-House"),    # outline on top
+                   binwidth = binwidth, boundary = 0) +
+    cond.scales +
+    scale_y_continuous(breaks = scales::breaks_width(2),         # whole subjects
+                       expand = expansion(mult = c(0, 0.05))) +
+    guides(fill = "none", color = "none", linewidth = "none") +  # legend comes from race panel
+    labs(x = xlab, y = "Subjects", title = title) +
+    theme_bw(base_size = 15) +
+    theme(panel.grid.minor = element_blank())
+}
+
+patchwork::wrap_plots(p.race,
+                      overlay.hist("Age", 1, "Years", "Age"),
+                      overlay.hist("Income", 10, "Thousands of $", "Household income"),
+                      ncol = 3, widths = c(1.15, 1, 1), guides = "collect") +
+  patchwork::plot_annotation(theme = bg.clear) &               # patchwork canvas
+  bg.clear &
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold", size = 15))
 ```
 
-## Tables and Figures
+## Inference for Study Design Balance
+
+```{r}
+#| label: tbl-balance-race
+#| tbl-cap: "Two sample $\\chi^2$ proportion test for subject race across condition (3-House $n = 35$, 2-House $n=43$)."
+#| echo: false
+
+# One row per child: race composition is a property of the subject, not the trial
+subjects = dat |> distinct(ID, Condition, SubRace) |> filter(!is.na(SubRace))
+
+# For each subject race: is the share of children of that race the same in both conditions?
+balance.tests = map_dfr(levels(dat$SubRace), function(race) {
+  counts = subjects |>
+    group_by(Condition) |>
+    summarize(k = sum(SubRace == race, na.rm = TRUE), n = n(), .groups = "drop")
+  if (sum(counts$k) == 0) {                                # no subjects of this race
+    X2 = NA_real_; p = NA_real_
+  } else {
+    test = suppressWarnings(prop.test(x = counts$k, n = counts$n))  # order: 3-House, 2-House
+    X2 = unname(test$statistic); p = test$p.value
+  }
+  tibble(SubRace = race,
+         p3 = counts$k[1] / counts$n[1],
+         p2 = counts$k[2] / counts$n[2],
+         X2 = X2, p = p)
+})
+
+balance.tests |>
+  mutate(across(c(p3, p2), ~ scales::percent(.x, accuracy = 0.1)),
+         X2 = if_else(is.na(X2), "--", sprintf("%.2f", X2)),
+         p  = if_else(is.na(p),  "--", scales::pvalue(p))) |>
+  knitr::kable(col.names = c("Race", "3-House", "2-House", "$\\chi^2$", "$p$"),
+               align = "lcccc")
+```
+
+```{r}
+#| label: tbl-balance-anova
+#| tbl-cap: "Two-sample ANOVA for age and income cross condition (3-House: Age $n = 40$, Income $n=34$, 2-House: Age $n = 44$, Income $n=38$)"
+#| echo: false
+#| size: "footnotesize"
+
+# One row per child: Age and income are properties of the subject, not the trial
+subjects.num = dat |> distinct(ID, Condition, Age, HHIncome)
+
+anova.row = function(var, label, scale = 1) {
+  d   = subjects.num |> filter(!is.na(.data[[var]]))
+  test = oneway.test(d[[var]] ~ d$Condition, var.equal = TRUE)   # classic one-way ANOVA
+  s   = d |> group_by(Condition) |>
+    summarize(m = mean(.data[[var]] / scale), n = n(), .groups = "drop")
+  tibble(Variable = label,
+         `3-House` = sprintf("%.2f", s$m[1]),
+         `2-House` = sprintf("%.2f", s$m[2]),
+         F  = unname(test$statistic),
+         p  = scales::pvalue(test$p.value))
+}
+
+bind_rows(anova.row("Age", "Age (years)"),
+          anova.row("HHIncome", "Income (thousands)", scale = 1000)) |>
+  knitr::kable(col.names = c("Variable", "3-House", "2-House", "$F$", "$p$"),
+               digits = 2, align = "lcccc")
+```
+
+# Regression Analysis
+
+## Regression Considerations and Proposed Model
+
+## Analysis of Fit
+
+## Reduced Model
+
+## Analysis of Fit
+
+## Models Agree!
+
+## Post-Hoc Analysis
+
+## Do Subjects Have Own-Race Bias?
 
 * **Labeling:** Give your code chunk a label starting with `fig-` or `tbl-` and add a caption using `#| fig-cap:` or `#| tbl-cap:`.
 * **Referencing:** Type `@fig-label` or `@tbl-label` in your text (e.g., "As shown in @fig-scatter, there is a positive relationship..."). Never hardcode "Figure 1" or "Table 2"!
