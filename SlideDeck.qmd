@@ -110,6 +110,7 @@ dat.le = dat.le |>
             Middle = mean(Placement == "Middle"),
             Rich  = mean(Placement == "Rich"),
             .groups = "drop") |>
+  mutate(Age_z = as.numeric(scale(Age))) |>
   pivot_longer(c(Poor, Middle, Rich),
                values_to = "Proportion",
                names_to = "Placement") |>
