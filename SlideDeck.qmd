@@ -109,28 +109,32 @@ dat.le = dat.le |>
                                SubGender==0 ~ "Boy",
                                TRUE ~ "Not Reported"),
          SubRace = case_when(SubRace=="1" ~ "Black",
-                          SubRace=="2" ~ "White", 
-                          SubRace=="3" ~ "Asian", 
-                          SubRace=="4" ~ "LatinX",
-                          SubRace=="5" ~ "Other",
-                          SubRace==""  ~ "Not Reported",
-                          grepl(x=SubRace, pattern = ",") ~ "Multiple",
-                          TRUE         ~ NA),
-          HHIncome = as.numeric(stringr::str_replace(HHIncome, pattern = ",", ""))) |>
-  mutate(Condition = factor(Condition,levels=c("3-House","2-House")),
+                             SubRace=="2" ~ "White", 
+                             SubRace=="3" ~ "Asian", 
+                             SubRace=="4" ~ "LatinX",
+                             SubRace=="5" ~ "Other",
+                             SubRace==""  ~ "Not Reported",
+                             grepl(x=SubRace, pattern = ",") ~ "Multiple",
+                             TRUE         ~ NA_character_),
+         HHIncome = readr::parse_number(as.character(HHIncome))) |>
+  mutate(Condition = factor(Condition, levels = c("3-House","2-House")),
          Placement = factor(Placement, levels = c("Poor","Middle","Rich")),
-         TargetRace = factor(TargetRace, levels=c("White","Black","LatinX","Asian")))|> 
-  group_by(ID, Condition, Age, Location, SubRace, TargetRace) |>
-  dplyr::summarize(n_trials   = n(),
-            Poor  = mean(Placement == "Poor"),
-            Middle = mean(Placement == "Middle"),
-            Rich  = mean(Placement == "Rich"),
-            .groups = "drop") |>
-  mutate(Age_z = as.numeric(scale(Age))) |>
+         TargetRace = factor(TargetRace, levels = c("White","Black","LatinX","Asian"))) |> 
+  group_by(ID, Condition, Age, HHIncome, Location, SubRace, TargetRace) |>
+  dplyr::summarize(n_trials = n(),
+                   Poor     = mean(Placement == "Poor"),
+                   Middle   = mean(Placement == "Middle"),
+                   Rich     = mean(Placement == "Rich"),
+                   .groups = "drop") |>
+  # standardize using one row per child so each child counts once
+  mutate(across(c(Age, HHIncome),
+                ~ as.numeric((.x - mean(.x[!duplicated(ID)], na.rm = TRUE)) /
+                               sd(.x[!duplicated(ID)], na.rm = TRUE)),
+                .names = "{.col}_z")) |>
   pivot_longer(c(Poor, Middle, Rich),
                values_to = "Proportion",
                names_to = "Placement") |>
-  mutate(Placement = factor(Placement, levels = c("Poor", "Middle", "Rich"))) 
+  mutate(Placement = factor(Placement, levels = c("Poor", "Middle", "Rich")))
 ```
 
 ```{r}
@@ -139,7 +143,7 @@ dat.poor = dat.le |>
 ```
 
 ```{r}
-dat.mid  = dat.le |> filter(Condition == "3-House", Placement == "Middle")
+dat.mid = dat.le |> filter(Condition == "3-House", Placement == "Middle")
 ```
 
 ```{r}
@@ -631,31 +635,175 @@ tibble(Term     = unname(term.labels[rownames(coefs)]),
 knitr::opts_chunk$set(eval = FALSE)  # chunks in the HTML comment below would otherwise still run
 ```
 
-<!--
+## Do Subjects Have Own-Race Bias?
+* Can we improve the predictive power of our model by including a feature capturing when Subject Race = Target Race?
 
-## Reduced Model
+:::: {.columns}
+::: {.column width="44%"}
+```{r}
+#| label: tbl-own-race
+#| tbl-cap: !expr 'paste0("Base model vs. Base + subject-target race match ($n$ = ", dplyr::n_distinct(dat.glmm$ID[!is.na(dat.glmm$SubRace)]), ")")'
+#| echo: false
+#| size: "footnotesize"
+
+# Same-race indicator; subjects with no reported race are dropped from BOTH models
+dat.orb = dat.glmm |>
+  filter(!is.na(SubRace)) |>
+  mutate(SameRace = as.integer(as.character(SubRace) == as.character(TargetRace)))
+
+f.reduced = Poor ~ Condition * TargetRace + Age_z + Income_z + Location + (1 | ID)
+f.full    = update(f.reduced, . ~ . + SameRace)                # + own-race indicator
+
+model.reduced = lme4::glmer(f.reduced, family = binomial, data = dat.orb)
+model.full    = lme4::glmer(f.full,    family = binomial, data = dat.orb)
+
+tibble(Model = c("Base", "Base + Same Race"),
+       AIC   = c(AIC(model.reduced), AIC(model.full)),
+       BIC   = c(BIC(model.reduced), BIC(model.full))) |>
+  knitr::kable(col.names = c("Model", "AIC", "BIC"),
+               digits = 1, align = "lcc")
+```
+:::
+::: {.column width="56%"}
+```{r}
+#| label: tbl-own-race-coefs
+#| tbl-cap: "Key coefficients (log-odds of Poor) before and after adding the race-match indicator"
+#| echo: false
+#| size: "footnotesize"
+
+key.terms = c("TargetRaceBlack"                   = "Black",
+              "TargetRaceLatinX"                  = "LatinX",
+              "TargetRaceAsian"                   = "Asian",
+              "Condition3-House:TargetRaceBlack"  = "3H $\\times$ Black",
+              "Condition3-House:TargetRaceLatinX" = "3H $\\times$ LatinX",
+              "Condition3-House:TargetRaceAsian"  = "3H $\\times$ Asian")
+
+tibble(Term = unname(key.terms),
+       Base = lme4::fixef(model.reduced)[names(key.terms)],
+       Full = lme4::fixef(model.full)[names(key.terms)]) |>
+  knitr::kable(col.names = c("Term", "Base", "+ Match"), digits = 2, align = "lcc",
+               escape = FALSE)
+```
+:::
+::::
+
+AIC and BIC favor the base model, and the race coefficients are unchanged: placements reflect the target's race, not a match with the subject's.
+
+# Basic Research Question
+
+## Cleaning Data
+
+```{r}
+dat.le = read_csv("Lei26.csv")
+dat.le = dat.le |>
+  dplyr::select(resp, SID, Condition, Age, HHIncome, Race, Gender, Location, t_race) |>
+  rename(Placement = resp,
+         ID = SID,
+         SubRace = Race,
+         SubGender = Gender,
+         TargetRace = t_race) |>
+  mutate(Condition = if_else(Condition=="1", "3-House", "2-House"), #0 is primed (2 houses)
+         Placement = snakecase::to_title_case(Placement),
+         SubGender = case_when(SubGender==1 ~ "Girl", 
+                               SubGender==0 ~ "Boy",
+                               TRUE ~ "Not Reported"),
+         SubRace = case_when(SubRace=="1" ~ "Black",
+                             SubRace=="2" ~ "White", 
+                             SubRace=="3" ~ "Asian", 
+                             SubRace=="4" ~ "LatinX",
+                             SubRace=="5" ~ "Other",
+                             SubRace==""  ~ "Not Reported",
+                             grepl(x=SubRace, pattern = ",") ~ "Multiple",
+                             TRUE         ~ NA_character_),
+         HHIncome = readr::parse_number(as.character(HHIncome))) |>
+  mutate(Condition = factor(Condition, levels = c("3-House","2-House")),
+         Placement = factor(Placement, levels = c("Poor","Middle","Rich")),
+         TargetRace = factor(TargetRace, levels = c("White","Black","LatinX","Asian"))) |> 
+  group_by(ID, Condition, Age, HHIncome, Location, SubRace, TargetRace) |>
+  dplyr::summarize(n_trials = n(),
+                   Poor     = mean(Placement == "Poor"),
+                   Middle   = mean(Placement == "Middle"),
+                   Rich     = mean(Placement == "Rich"),
+                   .groups = "drop") |>
+  # standardize using one row per child so each child counts once
+  mutate(across(c(Age, HHIncome),
+                ~ as.numeric((.x - mean(.x[!duplicated(ID)], na.rm = TRUE)) /
+                               sd(.x[!duplicated(ID)], na.rm = TRUE)),
+                .names = "{.col}_z")) |>
+  pivot_longer(c(Poor, Middle, Rich),
+               values_to = "Proportion",
+               names_to = "Placement") |>
+  mutate(Placement = factor(Placement, levels = c("Poor", "Middle", "Rich")))
+```
+
+```{r}
+dat.poor = dat.le |>
+  filter(Placement == "Poor")
+```
+
+```{r}
+dat.mid = dat.le|> filter(Condition == "3-House", Placement == "Middle")
+```
+
+## Compare models
+
+```{r}
+# no mixed effects
+  m0 = lm(Proportion ~ Age_z + Location + HHIncome_z + TargetRace * Condition,
+                       data = dat.poor)
+
+# random intercept only
+  m1 = lmer(Proportion ~ Age_z + Location + HHIncome_z + TargetRace * Condition
+                         + (1 | ID),
+                         data = dat.poor)
+```
+
+```{r}
+#| label: tbl-model-comparison-poor-1
+#| tbl-cap: "Models Comparison (Poor) - OLS"
+#| tbl-align: "center"
+#| echo: false
+
+performance::model_performance(m0) |> knitr::kable(digits=2)
+```
+
+```{r}
+#| label: tbl-model-comparison-poor-2 
+#| tbl-cap: "Models Comparison (Poor) - Random Intercept"
+#| tbl-align: "center"
+#| echo: false
+performance::model_performance(m1) |> knitr::kable(digits=2)
+```
 
 ## Fit LMER
 
 $$
-Y_{ij} = (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_{z,i} + \boldsymbol{\beta}_{2}^{\top}\,\mathbf{Loc}_i + \boldsymbol{\beta}_{3,4,5}^{\top}\,\mathbf{Race}_{ij} + \varepsilon_{ij}
+\begin{aligned}
+Y_{ij} &= (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_{z,i} + \boldsymbol{\beta}_{2}^{\top}\,\mathbf{Loc}_i + \boldsymbol{\beta}_{3,4,5}^{\top}\,\mathbf{Race}_{ij} \\
+&\quad + \beta_6\,\text{Cond}_i + \boldsymbol{\beta}_{7,8,9}^{\top}\left(\text{Cond}_i \times \mathbf{Race}_{ij}\right) + \varepsilon_{ij}
+\end{aligned}
 $$
 ```{r}
-mod.poor = lmer(Proportion ~ Age_z + Location + TargetRace + (1 | ID),
-                            data = dat.poor)
+mod.poor = lmer(Proportion ~ Age_z + Location + HHIncome_z
+                             + TargetRace * Condition + (1 | ID),
+                             data = dat.poor
+)
 ```
 
-## Models Agree!
+## Check Conditions For Use
 
-# LMER
+```{r}
+source("plotResiduals.R")
+source("plotInfluence.R")
+```
 
-## Condition For Use: Random Intercept
+## Random Intercept Condition
 
 ```{r}
 random.intercepts <- ranef(mod.poor)$ID[[1]]
-```
+``` 
 
-## Condition For Use: Marginal Residuals
+### Marginal Residuals
 
 ```{r}
 margdat <- model.frame(mod.poor) |>
@@ -693,7 +841,7 @@ mr.qq <- histoqq(marg.res$z)
 mr.qq
 ```
 
-## Condition For Use: Conditional Residuals
+### Conditional Residuals
 
 ```{r}
 conditional.residuals <- resid(mod.poor)
@@ -759,14 +907,16 @@ hetero.plot <- ggplot(simdat, aes(x = pred_rank, y = residual)) +
 hetero.plot
 ```
 
-## Condition For Use: Multicollinearity
+### Multicollinearity
 
 ```{r}
 car::vif(mod.poor) |>
   knitr::kable(digits = 3)
 ```
 
-## Model Effect Size
+## Inferrences
+
+### Model Effect Size
 ```{r}
 mod.null = lmer(Proportion ~ (1 | ID),
                  data = model.frame(mod.poor))
@@ -783,7 +933,7 @@ interpret_omega_squared(F_to_omega2(getKR(kr, "Fstat"),
                         rules = "cohen1992")
 ```
 
-## ANOVA
+### ANOVA
 ```{r}
 #| label: tbl-ANOVA
 #| tbl-cap: "ANOVA (Poor)"
@@ -802,7 +952,7 @@ omega_squared(mod.poor, partial = TRUE, ci_method = "kenward") |>
   knitr::kable(digits = 3)
 ```
 
-## Inference on coefficients
+### Inference on coefficients
 
 ```{r}
 coefs.poor = data.frame(summary(mod.poor)$coefficients, check.names = FALSE) |>
@@ -821,7 +971,7 @@ coefs.poor |>
   knitr::kable(digits = 4)
 ```
 
-## Post-hoc Testing
+### Post-hoc testings
 ```{r}
 # 8 EMMs: 2 conditions x 4 target races
 emm.poor = emmeans(mod.poor, ~ Condition * TargetRace,
@@ -870,17 +1020,17 @@ ggplot(plot.poor,
   theme_bw()
 ```
 
-## Middle-Wealth House Across Target Races
+# Middle-household 
 
 ## Model Comparison
 
 ```{r}
 # no mixed effects
-m0 = lm(Proportion ~ Age_z + Location + TargetRace,
+m0 = lm(Proportion ~ Age_z + Location + HHIncome_z + TargetRace,
                      data = dat.mid)
 
 # random intercept only
-m1 = lmer(Proportion ~ Age_z + Location + TargetRace
+m1 = lmer(Proportion ~ Age_z + Location + HHIncome_z + TargetRace
                        + (1 | ID),
                        data = dat.mid)
 ```
@@ -907,17 +1057,20 @@ $$
 Y_{ij} = (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_{z,i} + \boldsymbol{\beta}_{2}^{\top}\,\mathbf{Loc}_i + \boldsymbol{\beta}_{3,4,5}^{\top}\,\mathbf{Race}_{ij} + \varepsilon_{ij}
 $$
 ```{r}
-mod.mid = lmer(Proportion ~ Age_z + Location + TargetRace + (1 | ID),
+mod.mid = lmer(Proportion ~ Age_z + Location + HHIncome_z
+                            + TargetRace + (1 | ID),
                             data = dat.mid)
 ```
 
-## Condition For Use: Random Intercept Condition
+## Check Conditions For Use
+
+### Random Intercept
 
 ```{r}
 random.intercepts <- ranef(mod.mid)$ID[[1]]
 ```
 
-## Condition For Use: Marginal Residuals
+### Marginal Residuals
 
 ```{r}
 margdat <- model.frame(mod.mid) |>
@@ -955,7 +1108,7 @@ mr.qq <- histoqq(marg.res$z)
 mr.qq
 ```
 
-## Condition For Use: Conditional Residuals
+### Conditional Residuals
 
 ```{r}
 conditional.residuals <- resid(mod.mid)
@@ -1021,16 +1174,15 @@ hetero.plot <- ggplot(simdat, aes(x = pred_rank, y = residual)) +
 hetero.plot
 ```
 
-## Condition For Use: Multicollinearity
+### Multicollinearity
 
 ```{r}
 car::vif(mod.mid) |>
   knitr::kable(digits = 3)
 ```
 
-# Inferrence
-
-## Model Effect Size
+## Inferrences
+### Model Effect Size
 
 ```{r}
 mod.null.mid = lmer(Proportion ~ (1 | ID),
@@ -1048,7 +1200,7 @@ interpret_omega_squared(F_to_omega2(getKR(kr.mid, "Fstat"),
                         rules = "cohen1992")
 ```
 
-## ANOVA
+### ANOVA
 
 ```{r}
 #| label: tbl-ANOVA-mid
@@ -1068,7 +1220,7 @@ omega_squared(mod.mid, partial = TRUE, ci_method = "kenward") |>
   knitr::kable(digits = 3)
 ```
 
-## Coefficients
+### Inference on coefficients
 
 ```{r}
 coefs.mid = data.frame(summary(mod.mid)$coefficients, check.names = FALSE) |>
@@ -1086,68 +1238,6 @@ coefs.mid = data.frame(summary(mod.mid)$coefficients, check.names = FALSE) |>
 coefs.mid |>
   knitr::kable(digits = 4)
 ```
-
--->
-
-```{r}
-#| include: false
-#| eval: true
-knitr::opts_chunk$set(eval = TRUE)   # resume evaluating chunks
-```
-
-## Do Subjects Have Own-Race Bias?
-* Can we improve the predictive power of our model by including a feature capturing when Subject Race = Target Race?
-
-:::: {.columns}
-::: {.column width="44%"}
-```{r}
-#| label: tbl-own-race
-#| tbl-cap: !expr 'paste0("Base model vs. Base + subject-target race match ($n$ = ", dplyr::n_distinct(dat.glmm$ID[!is.na(dat.glmm$SubRace)]), ")")'
-#| echo: false
-#| size: "footnotesize"
-
-# Same-race indicator; subjects with no reported race are dropped from BOTH models
-dat.orb = dat.glmm |>
-  filter(!is.na(SubRace)) |>
-  mutate(SameRace = as.integer(as.character(SubRace) == as.character(TargetRace)))
-
-f.reduced = Poor ~ Condition * TargetRace + Age_z + Income_z + Location + (1 | ID)
-f.full    = update(f.reduced, . ~ . + SameRace)                # + own-race indicator
-
-model.reduced = lme4::glmer(f.reduced, family = binomial, data = dat.orb)
-model.full    = lme4::glmer(f.full,    family = binomial, data = dat.orb)
-
-tibble(Model = c("Base", "Base + Same Race"),
-       AIC   = c(AIC(model.reduced), AIC(model.full)),
-       BIC   = c(BIC(model.reduced), BIC(model.full))) |>
-  knitr::kable(col.names = c("Model", "AIC", "BIC"),
-               digits = 1, align = "lcc")
-```
-:::
-::: {.column width="56%"}
-```{r}
-#| label: tbl-own-race-coefs
-#| tbl-cap: "Key coefficients (log-odds of Poor) before and after adding the race-match indicator"
-#| echo: false
-#| size: "footnotesize"
-
-key.terms = c("TargetRaceBlack"                   = "Black",
-              "TargetRaceLatinX"                  = "LatinX",
-              "TargetRaceAsian"                   = "Asian",
-              "Condition3-House:TargetRaceBlack"  = "3H $\\times$ Black",
-              "Condition3-House:TargetRaceLatinX" = "3H $\\times$ LatinX",
-              "Condition3-House:TargetRaceAsian"  = "3H $\\times$ Asian")
-
-tibble(Term = unname(key.terms),
-       Base = lme4::fixef(model.reduced)[names(key.terms)],
-       Full = lme4::fixef(model.full)[names(key.terms)]) |>
-  knitr::kable(col.names = c("Term", "Base", "+ Match"), digits = 2, align = "lcc",
-               escape = FALSE)
-```
-:::
-::::
-
-AIC and BIC favor the base model, and the race coefficients are unchanged: placements reflect the target's race, not a match with the subject's.
 
 # References
 ## References{.allowframebreaks .scrollable}
