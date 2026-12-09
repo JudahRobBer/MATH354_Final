@@ -8,3 +8,14 @@ dplyr
 stringr
 forcats
 lubridate
+MASS
+patchwork
+effectsize
+GGally
+Matrix
+lme4
+DHARMa
+lattice
+caret
+emmeans
+pbkrtest
