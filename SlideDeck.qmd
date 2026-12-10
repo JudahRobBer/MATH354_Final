@@ -803,7 +803,7 @@ source("plotInfluence.R")
 random.intercepts <- ranef(mod.poor)$ID[[1]]
 ``` 
 
-### Marginal Residuals
+## Marginal Residuals
 
 ```{r}
 margdat <- model.frame(mod.poor) |>
@@ -841,7 +841,7 @@ mr.qq <- histoqq(marg.res$z)
 mr.qq
 ```
 
-### Conditional Residuals
+## Conditional Residuals
 
 ```{r}
 conditional.residuals <- resid(mod.poor)
@@ -907,7 +907,7 @@ hetero.plot <- ggplot(simdat, aes(x = pred_rank, y = residual)) +
 hetero.plot
 ```
 
-### Multicollinearity
+## Multicollinearity
 
 ```{r}
 car::vif(mod.poor) |>
@@ -916,7 +916,7 @@ car::vif(mod.poor) |>
 
 ## Inferrences
 
-### Model Effect Size
+## Model Effect Size
 ```{r}
 mod.null = lmer(Proportion ~ (1 | ID),
                  data = model.frame(mod.poor))
@@ -933,7 +933,7 @@ interpret_omega_squared(F_to_omega2(getKR(kr, "Fstat"),
                         rules = "cohen1992")
 ```
 
-### ANOVA
+## ANOVA
 ```{r}
 #| label: tbl-ANOVA
 #| tbl-cap: "ANOVA (Poor)"
@@ -952,7 +952,7 @@ omega_squared(mod.poor, partial = TRUE, ci_method = "kenward") |>
   knitr::kable(digits = 3)
 ```
 
-### Inference on coefficients
+## Inference on coefficients
 
 ```{r}
 coefs.poor = data.frame(summary(mod.poor)$coefficients, check.names = FALSE) |>
@@ -971,7 +971,7 @@ coefs.poor |>
   knitr::kable(digits = 4)
 ```
 
-### Post-hoc testings
+## Post-hoc testings
 ```{r}
 # 8 EMMs: 2 conditions x 4 target races
 emm.poor = emmeans(mod.poor, ~ Condition * TargetRace,
@@ -1064,13 +1064,13 @@ mod.mid = lmer(Proportion ~ Age_z + Location + HHIncome_z
 
 ## Check Conditions For Use
 
-### Random Intercept
+## Random Intercept
 
 ```{r}
 random.intercepts <- ranef(mod.mid)$ID[[1]]
 ```
 
-### Marginal Residuals
+## Marginal Residuals
 
 ```{r}
 margdat <- model.frame(mod.mid) |>
@@ -1108,7 +1108,7 @@ mr.qq <- histoqq(marg.res$z)
 mr.qq
 ```
 
-### Conditional Residuals
+## Conditional Residuals
 
 ```{r}
 conditional.residuals <- resid(mod.mid)
@@ -1174,7 +1174,7 @@ hetero.plot <- ggplot(simdat, aes(x = pred_rank, y = residual)) +
 hetero.plot
 ```
 
-### Multicollinearity
+## Multicollinearity
 
 ```{r}
 car::vif(mod.mid) |>
@@ -1182,7 +1182,7 @@ car::vif(mod.mid) |>
 ```
 
 ## Inferrences
-### Model Effect Size
+## Model Effect Size
 
 ```{r}
 mod.null.mid = lmer(Proportion ~ (1 | ID),
@@ -1200,7 +1200,7 @@ interpret_omega_squared(F_to_omega2(getKR(kr.mid, "Fstat"),
                         rules = "cohen1992")
 ```
 
-### ANOVA
+## ANOVA
 
 ```{r}
 #| label: tbl-ANOVA-mid
@@ -1220,7 +1220,7 @@ omega_squared(mod.mid, partial = TRUE, ci_method = "kenward") |>
   knitr::kable(digits = 3)
 ```
 
-### Inference on coefficients
+## Inference on coefficients
 
 ```{r}
 coefs.mid = data.frame(summary(mod.mid)$coefficients, check.names = FALSE) |>
