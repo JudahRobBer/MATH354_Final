@@ -630,11 +630,6 @@ tibble(Term     = unname(term.labels[rownames(coefs)]),
                digits = 2, align = "lcccc", escape = FALSE)
 ```
 
-```{r}
-#| include: false
-knitr::opts_chunk$set(eval = FALSE)  # chunks in the HTML comment below would otherwise still run
-```
-
 ## Do Subjects Have Own-Race Bias?
 * Can we improve the predictive power of our model by including a feature capturing when Subject Race = Target Race?
 
