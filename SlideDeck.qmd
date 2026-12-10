@@ -433,10 +433,6 @@ where $x_{1ij} = I(\text{3-house})$; income and age are standardized.
 #| label: glmm-sim
 #| echo: false
 
-# Randomized quantile residuals (Dunn & Smyth, 1996) for each Bernoulli trial.
-# With fitted p_i (fixed + random effects), draw u_i ~ U(F(y_i - 1), F(y_i)):
-#   y = 0 -> u ~ U(0, 1 - p),   y = 1 -> u ~ U(1 - p, 1);   residual = qnorm(u) ~ N(0, 1) if the model is right
-set.seed(354)
 p.hat = fitted(model.glmm)
 y.obs = dat.glmm$Poor
 u.qr  = runif(length(y.obs), min = ifelse(y.obs == 1, 1 - p.hat, 0),
@@ -446,22 +442,12 @@ resid.glmm = tibble(resid = qnorm(u.qr),
 ```
 
 ```{r}
-#| label: glmm-influence
-#| echo: false
-#| cache: true
-#| cache.extra: !expr lme4::fixef(model.glmm)
-
-# Subject-level influence: refit leaving out one subject at a time (84 refits, ~2 min; cached)
-infl.glmm = influence(model.glmm, groups = "ID")
-```
-
-```{r}
 #| label: fig-glmm-fit
-#| fig-cap: "Left: randomized quantile residuals for the mixed-effects logistic regression. Right: subject-level Cook's distance."
+#| fig-cap: "Left: Randomized Quantile Residuals. Right: Residual Histo-q-q"
 #| echo: false
 #| fig-width: 8
-#| fig-height: 3.6
-#| out-width: "90%"
+#| fig-height: 4
+#| out-width: "95%"
 #| fig-align: center
 
 p.resid = ggplot(resid.glmm, aes(x = eta, y = resid)) +
@@ -474,22 +460,12 @@ p.resid = ggplot(resid.glmm, aes(x = eta, y = resid)) +
        title = "Quantile Residuals vs. Fitted") +
   theme_bw(base_size = 14) + theme(panel.grid.minor = element_blank())
 
-# Cook's distance per subject (style follows plotInfluence.R)
-cook.glmm = tibble(ID   = rownames(dfbetas(infl.glmm)),           # subject IDs
-                   cook = unname(cooks.distance(infl.glmm))) |>
-  mutate(obs = row_number())
-p.fix = length(lme4::fixef(model.glmm))                          # fixed effects
-n.sub = nrow(cook.glmm)                                          # subjects
+# Histo-q-q of the quantile residuals against the N(0,1) they should follow
+p.qq = histoqq(resid.glmm$resid, dist = "norm", mean = 0, sd = 1) +
+  scale_color_manual(values = c("Gaussian-Assumed" = "black", "Empirical" = "grey55")) +
+  theme(legend.position = "bottom", legend.margin = margin(0, 0, 0, 0))
 
-p.cook = ggplot(cook.glmm, aes(x = obs)) +
-  geom_linerange(aes(ymin = 0, ymax = cook)) +
-  geom_hline(yintercept = 0) +
-  geom_hline(yintercept = qf(0.10, p.fix, n.sub - p.fix), linetype = "dotted", linewidth = 0.8) +
-  geom_hline(yintercept = qf(0.50, p.fix, n.sub - p.fix), linetype = "dashed", linewidth = 0.8) +
-  labs(x = "Subject Number", y = "Cook's Distance", title = "Subject Influence") +
-  theme_bw(base_size = 14) + theme(panel.grid.minor = element_blank())
-
-patchwork::wrap_plots(p.resid, p.cook, ncol = 2) +
+(p.resid | p.qq) +                                              # residuals vs. fitted | histo-q-q
   patchwork::plot_annotation(theme = bg.clear) &
   bg.clear &
   theme(plot.title = element_text(face = "bold", size = 13))
