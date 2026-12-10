@@ -662,9 +662,31 @@ AIC and BIC favor the base model, and the race coefficients are unchanged: place
 
 # Basic Research Question
 
+```{r}
+#| include: false
+# Readable term names for tables (e.g. TargetRaceBlack:Condition2-House -> Black x 2-House)
+pretty.term = function(x) {
+  x = stringr::str_replace_all(x, c("\\(Intercept\\)"     = "Intercept",
+                                    "TargetRace(?=[A-Z])" = "",
+                                    "TargetRace"          = "Target Race",
+                                    "Condition(?=[0-9])"  = "",
+                                    "Location(?=[A-Z])"   = "",
+                                    "HHIncome_z"          = "Income",
+                                    "Age_z"               = "Age"))
+  gsub(":", " $\\times$ ", x, fixed = TRUE)
+}
+```
+
 ## Cleaning Data
 
+* Each child places several targets of each race; we average to the **proportion of a child's placements of a target race into each house**
+* One row per child $\times$ target race, so trials no longer need a binomial model
+* **Poor model:** both conditions; outcome = proportion placed in the Poor house
+* **Middle model:** 3-House condition only; outcome = proportion placed in the Middle house
+* Age and income standardized using one row per child
+
 ```{r}
+#| include: false
 dat.le = read_csv("Lei26.csv")
 dat.le = dat.le |>
   dplyr::select(resp, SID, Condition, Age, HHIncome, Race, Gender, Location, t_race) |>
@@ -708,17 +730,20 @@ dat.le = dat.le |>
 ```
 
 ```{r}
+#| include: false
 dat.poor = dat.le |>
   filter(Placement == "Poor")
 ```
 
 ```{r}
+#| include: false
 dat.mid = dat.le|> filter(Condition == "3-House", Placement == "Middle")
 ```
 
 ## Compare models
 
 ```{r}
+#| include: false
 # no mixed effects
   m0 = lm(Proportion ~ Age_z + Location + HHIncome_z + TargetRace * Condition,
                        data = dat.poor)
@@ -732,8 +757,8 @@ dat.mid = dat.le|> filter(Condition == "3-House", Placement == "Middle")
 ```{r}
 #| label: tbl-model-comparison-poor-1
 #| tbl-cap: "Models Comparison (Poor) - OLS"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 
 performance::model_performance(m0) |> knitr::kable(digits=2)
 ```
@@ -741,8 +766,8 @@ performance::model_performance(m0) |> knitr::kable(digits=2)
 ```{r}
 #| label: tbl-model-comparison-poor-2 
 #| tbl-cap: "Models Comparison (Poor) - Random Intercept"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 performance::model_performance(m1) |> knitr::kable(digits=2)
 ```
 
@@ -750,11 +775,17 @@ performance::model_performance(m1) |> knitr::kable(digits=2)
 
 $$
 \begin{aligned}
-Y_{ij} &= (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_{z,i} + \boldsymbol{\beta}_{2}^{\top}\,\mathbf{Loc}_i + \boldsymbol{\beta}_{3,4,5}^{\top}\,\mathbf{Race}_{ij} \\
-&\quad + \beta_6\,\text{Cond}_i + \boldsymbol{\beta}_{7,8,9}^{\top}\left(\text{Cond}_i \times \mathbf{Race}_{ij}\right) + \varepsilon_{ij}
+Y_{ij} &= (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_i + \beta_2\,\text{Inc}_i + \beta_3\,\text{Loc}_i + \boldsymbol{\beta}_{4,5,6}^{\top}\,\mathbf{Race}_{ij} \\
+&\quad + \beta_7\,\text{Cond}_i + \boldsymbol{\beta}_{8,9,10}^{\top}\left(\text{Cond}_i \times \mathbf{Race}_{ij}\right) + \varepsilon_{ij}
 \end{aligned}
 $$
+
+* $Y_{ij}$: proportion of child $i$'s placements of race $j$ into the Poor house
+* $\text{Cond}_i = I(\text{2-House})$; 3-House is the reference level here
+* $\gamma_i \sim N(0, \sigma^2_\gamma)$, $\varepsilon_{ij} \sim N(0, \sigma^2)$; age and income standardized
+
 ```{r}
+#| include: false
 mod.poor = lmer(Proportion ~ Age_z + Location + HHIncome_z
                              + TargetRace * Condition + (1 | ID),
                              data = dat.poor
@@ -763,7 +794,15 @@ mod.poor = lmer(Proportion ~ Age_z + Location + HHIncome_z
 
 ## Check Conditions For Use
 
+Conditions checked for the Poor model:
+
+* **Random intercepts:** $\gamma_i$ approximately normal
+* **Marginal residuals:** each child's residual vector consistent with $N(\mathbf{0}, \Sigma_i)$
+* **Conditional residuals:** approximately normal with constant variance
+* **Multicollinearity:** no inflated variance from correlated predictors
+
 ```{r}
+#| include: false
 source("plotResiduals.R")
 source("plotInfluence.R")
 ```
@@ -771,12 +810,14 @@ source("plotInfluence.R")
 ## Random Intercept Condition
 
 ```{r}
+#| echo: false
 random.intercepts <- ranef(mod.poor)$ID[[1]]
 ``` 
 
 ## Marginal Residuals
 
 ```{r}
+#| include: false
 margdat <- model.frame(mod.poor) |>
   mutate(y.hat = as.numeric(model.matrix(mod.poor) %*% fixef(mod.poor))) |>
   mutate(r.marginal = Proportion - y.hat)
@@ -803,11 +844,11 @@ mr.qq <- histoqq(marg.res$z)
 ```{r}
 #| label: fig-marg-residuals
 #| fig-cap: "Marginal Residual Analysis"
-#| fig-width: 8
-#| fig-height: 5
-#| scale: "80%"
+#| echo: false
+#| fig-width: 5
+#| fig-height: 4
+#| out-width: "55%"
 #| fig-align: "center"
-#| size: scriptsize
 
 mr.qq
 ```
@@ -815,6 +856,7 @@ mr.qq
 ## Conditional Residuals
 
 ```{r}
+#| include: false
 conditional.residuals <- resid(mod.poor)
 
 cr.qq <- histoqq(conditional.residuals)
@@ -835,16 +877,19 @@ cr.resvsfit <- ggplot(data = tibble(cr = conditional.residuals / sigma(mod.poor)
 ```{r}
 #| label: fig-cond-residuals
 #| fig-cap: "Conditional Residual Analysis"
+#| echo: false
 #| fig-width: 8
-#| fig-height: 8
-#| scale: "80%"
+#| fig-height: 4
+#| out-width: "95%"
 #| fig-align: "center"
-#| size: scriptsize
 
 cr.qq | cr.resvsfit
 ```
 
+## Conditional Residuals (cont.)
+
 ```{r}
+#| include: false
 sim.res <- DHARMa::simulateResiduals(fittedModel = mod.poor)
 
 simdat <- data.frame(pred_rank = rank(sim.res$fittedPredictedResponse,
@@ -869,11 +914,11 @@ hetero.plot <- ggplot(simdat, aes(x = pred_rank, y = residual)) +
 ```{r}
 #| label: fig-cond-residuals-1
 #| fig-cap: "Simulated Conditional Residual"
+#| echo: false
 #| fig-width: 5
-#| fig-height: 5
-#| scale: "80%"
+#| fig-height: 4
+#| out-width: "60%"
 #| fig-align: "center"
-#| size: scriptsize
 
 hetero.plot
 ```
@@ -881,14 +926,20 @@ hetero.plot
 ## Multicollinearity
 
 ```{r}
+#| echo: false
+#| size: "footnotesize"
 car::vif(mod.poor) |>
-  knitr::kable(digits = 3)
+  as.data.frame() |>
+  tibble::rownames_to_column("Term") |>
+  mutate(Term = pretty.term(Term)) |>
+  knitr::kable(digits = 3, escape = FALSE)
 ```
 
-## Inferrences
-
 ## Model Effect Size
+
 ```{r}
+#| echo: false
+#| size: "scriptsize"
 mod.null = lmer(Proportion ~ (1 | ID),
                  data = model.frame(mod.poor))
 
@@ -905,27 +956,35 @@ interpret_omega_squared(F_to_omega2(getKR(kr, "Fstat"),
 ```
 
 ## ANOVA
+
 ```{r}
 #| label: tbl-ANOVA
 #| tbl-cap: "ANOVA (Poor)"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 car::Anova(mod.poor) |>
-  knitr::kable(digits = 3)
+  as.data.frame() |>
+  tibble::rownames_to_column("Term") |>
+  mutate(Term = pretty.term(Term)) |>
+  knitr::kable(digits = 3, escape = FALSE)
 ```
+
+## ANOVA (cont.)
 
 ```{r}
 #| label: tbl-effect-size
 #| tbl-cap: "Effect Size (Poor)"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 omega_squared(mod.poor, partial = TRUE, ci_method = "kenward") |>
-  knitr::kable(digits = 3)
+  mutate(Parameter = pretty.term(Parameter)) |>
+  knitr::kable(digits = 3, escape = FALSE)
 ```
 
 ## Inference on coefficients
 
 ```{r}
+#| include: false
 coefs.poor = data.frame(summary(mod.poor)$coefficients, check.names = FALSE) |>
   tibble::rownames_to_column("term") |>
   rename("SE" = "Std. Error",
@@ -936,14 +995,17 @@ coefs.poor = data.frame(summary(mod.poor)$coefficients, check.names = FALSE) |>
 ```{r}
 #| label: tbl-coeffs
 #| tbl-cap: "Inferences about Coefficients (Poor)"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 coefs.poor |>
-  knitr::kable(digits = 4)
+  mutate(term = pretty.term(term)) |>
+  knitr::kable(digits = 4, escape = FALSE)
 ```
 
-## Post-hoc testings
+## Post-hoc testings: Estimated Marginal Means
+
 ```{r}
+#| include: false
 # 8 EMMs: 2 conditions x 4 target races
 emm.poor = emmeans(mod.poor, ~ Condition * TargetRace,
                     weights = "proportional",
@@ -955,17 +1017,19 @@ plot.poor = as.data.frame(emm.poor)
 ```{r}
 #| label: tbl-emm
 #| tbl-cap: "Estimated Marginal Means by Condition and Target Race"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 plot.poor |>
   knitr::kable(digits = 3)
 ```
 
+## Post-hoc testings: Condition Differences
+
 ```{r}
 #| label: tbl-pairs-cond
 #| tbl-cap: "Condition Differences (3-house minus 2-house) Within Each Target Race"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 pairs.cond.poor <- pairs(emm.poor, by = "TargetRace", reverse = FALSE)
 
 pairs.cond.poor <- rbind(pairs.cond.poor, adjust = "holm")
@@ -977,11 +1041,16 @@ pairs.cond.poor |>
   knitr::kable(digits = 3)
 ```
 
+## Post-hoc testings: EMM Plot
+
 ```{r}
 #| label: fig-emm
 #| fig-cap: "Estimated Proportion by Target Race and Condition"
+#| echo: false
 #| fig-width: 8
-#| fig-height: 5
+#| fig-height: 4
+#| out-width: "90%"
+#| fig-align: "center"
 ggplot(plot.poor,
        aes(x = TargetRace, y = emmean, color = Condition, group = Condition)) +
   geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL),
@@ -996,6 +1065,7 @@ ggplot(plot.poor,
 ## Model Comparison
 
 ```{r}
+#| include: false
 # no mixed effects
 m0 = lm(Proportion ~ Age_z + Location + HHIncome_z + TargetRace,
                      data = dat.mid)
@@ -1009,25 +1079,31 @@ m1 = lmer(Proportion ~ Age_z + Location + HHIncome_z + TargetRace
 ```{r}
 #| label: tbl-model-comparison-mid-1
 #| tbl-cap: "Models Comparison (Middle) - OLS"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 performance::model_performance(m0) |> knitr::kable(digits = 2)
 ```
 
 ```{r}
 #| label: tbl-model-comparison-mid-2
 #| tbl-cap: "Models Comparison (Middle) - Random Intercept"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 performance::model_performance(m1) |> knitr::kable(digits = 2)
 ```
 
 ## Fit LMER
 
 $$
-Y_{ij} = (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_{z,i} + \boldsymbol{\beta}_{2}^{\top}\,\mathbf{Loc}_i + \boldsymbol{\beta}_{3,4,5}^{\top}\,\mathbf{Race}_{ij} + \varepsilon_{ij}
+Y_{ij} = (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_i + \beta_2\,\text{Inc}_i + \beta_3\,\text{Loc}_i + \boldsymbol{\beta}_{4,5,6}^{\top}\,\mathbf{Race}_{ij} + \varepsilon_{ij}
 $$
+
+* $Y_{ij}$: proportion of child $i$'s placements of race $j$ into the Middle house
+* 3-House children only, so there is no condition term
+* $\gamma_i \sim N(0, \sigma^2_\gamma)$, $\varepsilon_{ij} \sim N(0, \sigma^2)$; age and income standardized
+
 ```{r}
+#| include: false
 mod.mid = lmer(Proportion ~ Age_z + Location + HHIncome_z
                             + TargetRace + (1 | ID),
                             data = dat.mid)
@@ -1035,15 +1111,24 @@ mod.mid = lmer(Proportion ~ Age_z + Location + HHIncome_z
 
 ## Check Conditions For Use
 
+Conditions checked for the Middle model:
+
+* **Random intercepts:** $\gamma_i$ approximately normal
+* **Marginal residuals:** each child's residual vector consistent with $N(\mathbf{0}, \Sigma_i)$
+* **Conditional residuals:** approximately normal with constant variance
+* **Multicollinearity:** no inflated variance from correlated predictors
+
 ## Random Intercept
 
 ```{r}
+#| echo: false
 random.intercepts <- ranef(mod.mid)$ID[[1]]
 ```
 
 ## Marginal Residuals
 
 ```{r}
+#| include: false
 margdat <- model.frame(mod.mid) |>
   mutate(y.hat = as.numeric(model.matrix(mod.mid) %*% fixef(mod.mid))) |>
   mutate(r.marginal = Proportion - y.hat)
@@ -1070,11 +1155,11 @@ mr.qq <- histoqq(marg.res$z)
 ```{r}
 #| label: fig-marg-residuals-mid
 #| fig-cap: "Marginal Residual Analysis (Middle)"
-#| fig-width: 8
-#| fig-height: 5
-#| scale: "80%"
+#| echo: false
+#| fig-width: 5
+#| fig-height: 4
+#| out-width: "55%"
 #| fig-align: "center"
-#| size: scriptsize
 
 mr.qq
 ```
@@ -1082,6 +1167,7 @@ mr.qq
 ## Conditional Residuals
 
 ```{r}
+#| include: false
 conditional.residuals <- resid(mod.mid)
 
 cr.qq <- histoqq(conditional.residuals)
@@ -1102,16 +1188,19 @@ cr.resvsfit <- ggplot(data = tibble(cr = conditional.residuals / sigma(mod.mid),
 ```{r}
 #| label: fig-cond-residuals-mid
 #| fig-cap: "Conditional Residual Analysis (Middle)"
+#| echo: false
 #| fig-width: 8
-#| fig-height: 8
-#| scale: "80%"
+#| fig-height: 4
+#| out-width: "95%"
 #| fig-align: "center"
-#| size: scriptsize
 
 cr.qq | cr.resvsfit
 ```
 
+## Conditional Residuals (cont.)
+
 ```{r}
+#| include: false
 sim.res <- DHARMa::simulateResiduals(fittedModel = mod.mid)
 
 simdat <- data.frame(pred_rank = rank(sim.res$fittedPredictedResponse,
@@ -1136,11 +1225,11 @@ hetero.plot <- ggplot(simdat, aes(x = pred_rank, y = residual)) +
 ```{r}
 #| label: fig-cond-residuals-1-mid
 #| fig-cap: "Simulated Conditional Residual (Middle)"
+#| echo: false
 #| fig-width: 5
-#| fig-height: 5
-#| scale: "80%"
+#| fig-height: 4
+#| out-width: "60%"
 #| fig-align: "center"
-#| size: scriptsize
 
 hetero.plot
 ```
@@ -1148,14 +1237,20 @@ hetero.plot
 ## Multicollinearity
 
 ```{r}
+#| echo: false
+#| size: "footnotesize"
 car::vif(mod.mid) |>
-  knitr::kable(digits = 3)
+  as.data.frame() |>
+  tibble::rownames_to_column("Term") |>
+  mutate(Term = pretty.term(Term)) |>
+  knitr::kable(digits = 3, escape = FALSE)
 ```
 
-## Inferrences
 ## Model Effect Size
 
 ```{r}
+#| echo: false
+#| size: "scriptsize"
 mod.null.mid = lmer(Proportion ~ (1 | ID),
                     data = model.frame(mod.mid))
 
@@ -1176,24 +1271,31 @@ interpret_omega_squared(F_to_omega2(getKR(kr.mid, "Fstat"),
 ```{r}
 #| label: tbl-ANOVA-mid
 #| tbl-cap: "ANOVA (Middle)"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 car::Anova(mod.mid) |>
-  knitr::kable(digits = 3)
+  as.data.frame() |>
+  tibble::rownames_to_column("Term") |>
+  mutate(Term = pretty.term(Term)) |>
+  knitr::kable(digits = 3, escape = FALSE)
 ```
+
+## ANOVA (cont.)
 
 ```{r}
 #| label: tbl-effect-size-mid
 #| tbl-cap: "Effect Size (Middle)"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 omega_squared(mod.mid, partial = TRUE, ci_method = "kenward") |>
-  knitr::kable(digits = 3)
+  mutate(Parameter = pretty.term(Parameter)) |>
+  knitr::kable(digits = 3, escape = FALSE)
 ```
 
 ## Inference on coefficients
 
 ```{r}
+#| include: false
 coefs.mid = data.frame(summary(mod.mid)$coefficients, check.names = FALSE) |>
   tibble::rownames_to_column("term") |>
   rename("SE" = "Std. Error",
@@ -1204,13 +1306,16 @@ coefs.mid = data.frame(summary(mod.mid)$coefficients, check.names = FALSE) |>
 ```{r}
 #| label: tbl-coeffs-mid
 #| tbl-cap: "Inferences about Coefficients (Middle)"
-#| tbl-align: "center"
 #| echo: false
+#| size: "footnotesize"
 coefs.mid |>
-  knitr::kable(digits = 4)
+  mutate(term = pretty.term(term)) |>
+  knitr::kable(digits = 4, escape = FALSE)
 ```
 
 # References
-## References{.allowframebreaks .scrollable}
+
+## References {.allowframebreaks .scrollable}
+
 ::: {#refs}
 :::
