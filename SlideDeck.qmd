@@ -75,7 +75,8 @@ source("plotInfluence.R")
 * Lei. et al. (2026) ask how the magnitude of race-wealth stereotypes in children are affected by the granularity of available wealth classifications
 * In particular, they consider a 2-house (Rich, Poor), and 3-house (Rich, Middle, Poor) condition ($n = 45$, $n = 40$)
 * Children assigned to each condition are presented target children of various races (White, Black, LatinX, Asian) and instructed to classify each.
-* **Are race-wealth stereotypes reduced when a middle class is introduced?**
+* **RQ1: Are race-wealth stereotypes reduced when a middle class is introduced?**
+* **RQ2: Do racial differences explain placement in middle-wealth houses?**
 
 ```{=latex}
 \let\tightlist\oldtightlist
@@ -117,7 +118,7 @@ dat.le = dat.le |>
                              grepl(x=SubRace, pattern = ",") ~ "Multiple",
                              TRUE         ~ NA_character_),
          HHIncome = readr::parse_number(as.character(HHIncome))) |>
-  mutate(Condition = factor(Condition, levels = c("3-House","2-House")),
+  mutate(Condition = factor(Condition, levels = c("2-House","3-House")),  # 2-House = reference
          Placement = factor(Placement, levels = c("Poor","Middle","Rich")),
          TargetRace = factor(TargetRace, levels = c("White","Black","LatinX","Asian"))) |> 
   group_by(ID, Condition, Age, HHIncome, Location, SubRace, TargetRace) |>
@@ -220,7 +221,7 @@ knitr::knit_hooks$set(chunk = function(x, options) {
   }
 })
 ```
-
+# RQ1: Are race-wealth stereotypes reduced when a middle class is introduced?
 
 ## EDA: Placement Breakdown by Race
 
@@ -427,7 +428,7 @@ $$
 where $x_{1ij} = I(\text{3-house})$; income and age are standardized.
 :::
 
-## Analysis of Fit
+## Conditions of Use: Simulated Residauls
 
 ```{r}
 #| label: glmm-sim
@@ -471,7 +472,7 @@ p.qq = histoqq(resid.glmm$resid, dist = "norm", mean = 0, sd = 1) +
   theme(plot.title = element_text(face = "bold", size = 13))
 ```
 
-## Analysis of Fit: Random Intercept
+## Conditions of Use: Random Intercept
 
 ```{r}
 #| label: fig-glmm-ranef
@@ -494,9 +495,107 @@ histoqq(ranef.glmm, dist = "norm") +
   bg.clear
 ```
 
+## Analysis of Fit
 
+```{r}
+#| label: glmm-cv
+#| echo: false
+#| cache: true
+#| cache.extra: !expr list(lme4::fixef(model.glmm), nrow(dat.glmm))
 
-## Overall Model Inference
+# 10-fold cross-validation grouped by child: all of a child's trials are held out together,
+# so no information about a test child leaks into training. Held-out children have no
+# estimated random intercept, so their predictions use the fixed effects only.
+set.seed(354)
+ids     = unique(dat.glmm$ID)
+fold.of = setNames(sample(rep(1:10, length.out = length(ids))), ids)
+cv.prob = numeric(nrow(dat.glmm))
+for (k in 1:10) {
+  test   = fold.of[as.character(dat.glmm$ID)] == k
+  fit.k  = update(model.glmm, data = dat.glmm[!test, ])
+  cv.prob[test] = predict(fit.k, newdata = dat.glmm[test, ], re.form = NA, type = "response")
+}
+```
+
+:::: {.columns}
+::: {.column width="50%"}
+
+```{r}
+#| label: fig-glmm-roc
+#| fig-cap: "Cross Validation ROC Curve"
+#| echo: false
+#| fig-width: 4.2
+#| fig-height: 3.8
+#| out-width: "85%"
+
+# ROC from the out-of-sample (cross-validated) probabilities
+roc.cv  = pROC::roc(dat.glmm$Poor, cv.prob, quiet = TRUE)
+roc.dat = tibble(spec = roc.cv$specificities, sens = roc.cv$sensitivities) |>
+  arrange(desc(spec), sens)
+
+ggplot(roc.dat, aes(x = spec, y = sens)) +
+  annotate("segment", x = 1, y = 0, xend = 0, yend = 1, color = "grey60") +           # chance
+  geom_step(linewidth = 0.8) +
+  annotate("text", x = 0.05, y = 0.05, hjust = 1, vjust = 0, size = 3.5,
+           label = sprintf("AUC = %.2f", pROC::auc(roc.cv))) +
+  scale_x_reverse() +                                                # specificity runs 1 -> 0
+  coord_equal() +
+  labs(x = "Specificity", y = "Sensitivity") +
+  theme_bw(base_size = 12) +
+  theme(panel.grid.minor = element_blank()) +
+  bg.clear
+```
+
+:::
+::: {.column width="50%"}
+
+```{r}
+#| label: fig-glmm-confusion
+#| fig-cap: "Cross Validation Confusion Matrix"
+#| echo: false
+#| fig-width: 4.2
+#| fig-height: 3.8
+#| out-width: "95%"
+
+# yardstick mosaic of the cross-validated predictions (Poor when CV probability > 0.5):
+# column width = observed class size, height = share predicted as each class
+cm.yard = yardstick::conf_mat(tibble(truth    = factor(ifelse(dat.glmm$Poor == 1, "Poor", "Not Poor"),
+                                                       levels = c("Poor", "Not Poor")),
+                                     estimate = factor(ifelse(cv.prob > 0.5, "Poor", "Not Poor"),
+                                                       levels = c("Poor", "Not Poor"))),
+                              truth, estimate)
+cm      = cm.yard$table                                            # rows: prediction, columns: truth
+cm.acc  = sum(diag(cm)) / sum(cm)
+cm.sens = cm["Poor", "Poor"] / sum(cm[, "Poor"])
+cm.spec = cm["Not Poor", "Not Poor"] / sum(cm[, "Not Poor"])
+p.mosaic = autoplot(cm.yard, type = "mosaic")
+
+# Label each tile with n (% of its observed class) and shade correct vs. incorrect
+tiles = p.mosaic$data |>
+  mutate(truth = rep(c("Poor", "Not Poor"), each = 2),
+         pred  = rep(c("Poor", "Not Poor"), times = 2),
+         n     = as.vector(cm.yard$table[c("Poor", "Not Poor"), c("Poor", "Not Poor")]),
+         pct   = n / ave(n, truth, FUN = sum),
+         Correct = ifelse(truth == pred, "Correct", "Incorrect"))
+
+p.mosaic +
+  geom_rect(data = tiles, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax, fill = Correct),
+            color = "white", linewidth = 1, inherit.aes = FALSE) +
+  geom_label(data = tiles, aes(x = (xmin + xmax) / 2, y = (ymin + ymax) / 2,
+                               label = sprintf("%d (%.1f%%)", n, 100 * pct)),
+             inherit.aes = FALSE, size = 3) +
+  scale_fill_manual(values = c("Correct" = "grey45", "Incorrect" = "grey80"), guide = "none") +
+  labs(x = "Truth", y = "Prediction",
+       subtitle = sprintf("Accuracy = %.2f, Sensitivity = %.2f, Specificity = %.2f", cm.acc, cm.sens, cm.spec)) +
+  theme_bw(base_size = 11) +
+  theme(panel.grid = element_blank(), plot.subtitle = element_text(size = 9)) +
+  bg.clear
+```
+
+:::
+::::
+
+## Overall Model Inference + Effect Size
 
 ```{r}
 #| label: glmm-lrt
@@ -509,14 +608,7 @@ lrt.terms  = drop1(model.glmm, test = "Chisq")                       # interacti
 # Type II: main effects are tested in the additive model (cannot drop them while the interaction is present)
 model.add  = update(model.glmm, . ~ . - Condition:TargetRace)
 lrt.main   = drop1(model.add, test = "Chisq")                        # condition, target race
-
-# ROC: conditional (fixed + random effects) and marginal (fixed effects only) predictions
-roc.cond = pROC::roc(dat.glmm$Poor, fitted(model.glmm), quiet = TRUE)
-roc.marg = pROC::roc(dat.glmm$Poor, predict(model.glmm, re.form = NA, type = "response"), quiet = TRUE)
 ```
-
-:::: {.columns}
-::: {.column width="42%"}
 
 ```{r}
 #| label: tbl-glmm-lrt
@@ -541,40 +633,6 @@ rbind("Overall"          = c(lrt.all$Chisq[2], lrt.all$Df[2], lrt.all$`Pr(>Chisq
                digits = c(1, 0, 3), align = "ccc", escape = FALSE)
 ```
 
-:::
-::: {.column width="58%"}
-
-```{r}
-#| label: fig-glmm-roc
-#| fig-cap: "ROC curves for predicting a poor placement."
-#| echo: false
-#| fig-width: 4.2
-#| fig-height: 3.8
-#| out-width: "85%"
-
-roc.dat = bind_rows(
-  tibble(fpr = 1 - roc.cond$specificities, tpr = roc.cond$sensitivities,
-         Model = sprintf("Conditional (AUC = %.2f)", pROC::auc(roc.cond))),
-  tibble(fpr = 1 - roc.marg$specificities, tpr = roc.marg$sensitivities,
-         Model = sprintf("Fixed effects only (AUC = %.2f)", pROC::auc(roc.marg)))) |>
-  arrange(Model, fpr, tpr)
-
-ggplot(roc.dat, aes(x = fpr, y = tpr, linetype = Model)) +
-  geom_abline(slope = 1, intercept = 0, color = "grey60") +           # chance
-  geom_step(linewidth = 0.8) +
-  scale_linetype_manual(values = c("solid", "dashed")) +
-  coord_equal() +
-  labs(x = "False Positive Rate", y = "True Positive Rate", linetype = NULL) +
-  theme_bw(base_size = 12) +
-  theme(legend.position = "inside", legend.position.inside = c(0.98, 0.02),
-        legend.justification = c(1, 0), legend.text = element_text(size = 9),
-        panel.grid.minor = element_blank()) +
-  bg.clear
-```
-
-:::
-::::
-
 ## Model Coefficients
 
 ```{r}
@@ -588,8 +646,8 @@ term.labels = c("(Intercept)"                       = "Intercept",
                 "TargetRaceBlack"                   = "Black",
                 "TargetRaceLatinX"                  = "LatinX",
                 "TargetRaceAsian"                   = "Asian",
-                "Age_z"                             = paste0("Age (per SD = ", round(sd(dat$Age, na.rm = TRUE), 1), " yrs)"),
-                "Income_z"                          = paste0("Income (per SD = \\$", round(sd(dat$HHIncome, na.rm = TRUE) / 1000), "k)"),
+                "Age_z"                             = "Age",
+                "Income_z"                          = "Income",
                 "LocationHaverford"                 = "Haverford",
                 "Condition3-House:TargetRaceBlack"  = "3-House $\\times$ Black",
                 "Condition3-House:TargetRaceLatinX" = "3-House $\\times$ LatinX",
@@ -606,61 +664,25 @@ tibble(Term     = unname(term.labels[rownames(coefs)]),
                digits = 2, align = "lcccc", escape = FALSE)
 ```
 
-## Do Subjects Have Own-Race Bias?
-* Can we improve the predictive power of our model by including a feature capturing when Subject Race = Target Race?
 
-:::: {.columns}
-::: {.column width="44%"}
-```{r}
-#| label: tbl-own-race
-#| tbl-cap: !expr 'paste0("Base model vs. Base + subject-target race match ($n$ = ", dplyr::n_distinct(dat.glmm$ID[!is.na(dat.glmm$SubRace)]), ")")'
-#| echo: false
-#| size: "footnotesize"
+# Alternative Model
 
-# Same-race indicator; subjects with no reported race are dropped from BOTH models
-dat.orb = dat.glmm |>
-  filter(!is.na(SubRace)) |>
-  mutate(SameRace = as.integer(as.character(SubRace) == as.character(TargetRace)))
+## Linear Models for Proportions Can Behave Well
 
-f.reduced = Poor ~ Condition * TargetRace + Age_z + Income_z + Location + (1 | ID)
-f.full    = update(f.reduced, . ~ . + SameRace)                # + own-race indicator
+* Logistic regression is for binary responses.
+* Multiple observations per race per subject $\implies$ aggregate and compute proportion
+* A linear model might model proportions correctly. If other COU's are met, and coefficients agree with logistic $\dots$ we can just use a linear model!
 
-model.reduced = lme4::glmer(f.reduced, family = binomial, data = dat.orb)
-model.full    = lme4::glmer(f.full,    family = binomial, data = dat.orb)
-
-tibble(Model = c("Base", "Base + Same Race"),
-       AIC   = c(AIC(model.reduced), AIC(model.full)),
-       BIC   = c(BIC(model.reduced), BIC(model.full))) |>
-  knitr::kable(col.names = c("Model", "AIC", "BIC"),
-               digits = 1, align = "lcc")
-```
+:::{.callout-tip title="Linear Mixed Model" icon=false}
+\vspace{-1.2em}
+$$
+\begin{aligned}
+Y_{ij} &= (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_i + \beta_2\,\text{Inc}_i + \beta_3\,\text{Loc}_i + \boldsymbol{\beta}_{4,5,6}^{\top}\,\mathbf{Race}_{ij} \\
+&\quad + \beta_7\,\text{Cond}_i + \boldsymbol{\beta}_{8,9,10}^{\top}\left(\text{Cond}_i \times \mathbf{Race}_{ij}\right) + \varepsilon_{ij}
+\end{aligned}
+$$
+where $Y_{ij}$ is the proportion of child $i$'s placements of race $j$ into the Poor house.
 :::
-::: {.column width="56%"}
-```{r}
-#| label: tbl-own-race-coefs
-#| tbl-cap: "Key coefficients (log-odds of Poor) before and after adding the race-match indicator"
-#| echo: false
-#| size: "footnotesize"
-
-key.terms = c("TargetRaceBlack"                   = "Black",
-              "TargetRaceLatinX"                  = "LatinX",
-              "TargetRaceAsian"                   = "Asian",
-              "Condition3-House:TargetRaceBlack"  = "3H $\\times$ Black",
-              "Condition3-House:TargetRaceLatinX" = "3H $\\times$ LatinX",
-              "Condition3-House:TargetRaceAsian"  = "3H $\\times$ Asian")
-
-tibble(Term = unname(key.terms),
-       Base = lme4::fixef(model.reduced)[names(key.terms)],
-       Full = lme4::fixef(model.full)[names(key.terms)]) |>
-  knitr::kable(col.names = c("Term", "Base", "+ Match"), digits = 2, align = "lcc",
-               escape = FALSE)
-```
-:::
-::::
-
-AIC and BIC favor the base model, and the race coefficients are unchanged: placements reflect the target's race, not a match with the subject's.
-
-# Basic Research Question
 
 ```{r}
 #| include: false
@@ -674,6 +696,37 @@ pretty.term = function(x) {
                                     "HHIncome_z"          = "Income",
                                     "Age_z"               = "Age"))
   gsub(":", " $\\times$ ", x, fixed = TRUE)
+}
+
+# ANOVA (Wald chi^2) joined with partial omega^2 (Kenward-Roger) in one table
+anova.table = function(mod) {
+  # Overall effect size: partial omega^2 from the full vs. intercept-only F (test itself not reported)
+  mod.null = lme4::lmer(Proportion ~ (1 | ID), data = model.frame(mod))
+  kr       = pbkrtest::KRmodcomp(mod, mod.null)
+  F.all    = pbkrtest::getKR(kr, "Fstat")
+  es.all   = effectsize::F_to_omega2(F.all, df = pbkrtest::getKR(kr, "ndf"),
+                                     df_error = pbkrtest::getKR(kr, "ddf"))
+  overall  = tibble::tibble(Term = "Overall model", Chisq = NA, df = NA, p = "",
+                            omega = es.all$Omega2_partial, lo = es.all$CI_low)
+
+  tests = car::Anova(mod) |>
+    as.data.frame() |>
+    tibble::rownames_to_column("Term")
+  es = effectsize::omega_squared(mod, partial = TRUE, ci_method = "kenward") |>
+    as.data.frame() |>
+    dplyr::select(Term = Parameter, omega = Omega2_partial, lo = CI_low, hi = CI_high)
+  dplyr::left_join(tests, es, by = "Term") |>
+    dplyr::transmute(Term  = pretty.term(Term),
+                     Chisq = Chisq, df = Df,
+                     p     = scales::pvalue(`Pr(>Chisq)`),
+                     omega = omega,
+                     lo    = lo) |>                                  # one-sided CI: upper bound is always 1
+    dplyr::bind_rows(overall) |>
+    dplyr::mutate(Chisq = ifelse(is.na(Chisq), "", sprintf("%.2f", Chisq)),   # blank for overall row
+                  df    = ifelse(is.na(df), "", as.character(df)),
+                  lo    = sprintf("%.2f", lo)) |>                       # keep two decimals even when all zero
+    knitr::kable(col.names = c("Term", "$\\chi^2$", "df", "$p$", "$\\omega^2_p$", "95\\% lower"),
+                 digits = c(0, 2, 0, 0, 3, 2), align = "lccccc", escape = FALSE)
 }
 ```
 
@@ -709,7 +762,7 @@ dat.le = dat.le |>
                              grepl(x=SubRace, pattern = ",") ~ "Multiple",
                              TRUE         ~ NA_character_),
          HHIncome = readr::parse_number(as.character(HHIncome))) |>
-  mutate(Condition = factor(Condition, levels = c("3-House","2-House")),
+  mutate(Condition = factor(Condition, levels = c("2-House","3-House")),  # 2-House = reference
          Placement = factor(Placement, levels = c("Poor","Middle","Rich")),
          TargetRace = factor(TargetRace, levels = c("White","Black","LatinX","Asian"))) |> 
   group_by(ID, Condition, Age, HHIncome, Location, SubRace, TargetRace) |>
@@ -740,7 +793,7 @@ dat.poor = dat.le |>
 dat.mid = dat.le|> filter(Condition == "3-House", Placement == "Middle")
 ```
 
-## Compare models
+
 
 ```{r}
 #| include: false
@@ -754,35 +807,6 @@ dat.mid = dat.le|> filter(Condition == "3-House", Placement == "Middle")
                          data = dat.poor)
 ```
 
-```{r}
-#| label: tbl-model-comparison-poor-1
-#| tbl-cap: "Models Comparison (Poor) - OLS"
-#| echo: false
-#| size: "footnotesize"
-
-performance::model_performance(m0) |> knitr::kable(digits=2)
-```
-
-```{r}
-#| label: tbl-model-comparison-poor-2 
-#| tbl-cap: "Models Comparison (Poor) - Random Intercept"
-#| echo: false
-#| size: "footnotesize"
-performance::model_performance(m1) |> knitr::kable(digits=2)
-```
-
-## Fit LMER
-
-$$
-\begin{aligned}
-Y_{ij} &= (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_i + \beta_2\,\text{Inc}_i + \beta_3\,\text{Loc}_i + \boldsymbol{\beta}_{4,5,6}^{\top}\,\mathbf{Race}_{ij} \\
-&\quad + \beta_7\,\text{Cond}_i + \boldsymbol{\beta}_{8,9,10}^{\top}\left(\text{Cond}_i \times \mathbf{Race}_{ij}\right) + \varepsilon_{ij}
-\end{aligned}
-$$
-
-* $Y_{ij}$: proportion of child $i$'s placements of race $j$ into the Poor house
-* $\text{Cond}_i = I(\text{2-House})$; 3-House is the reference level here
-* $\gamma_i \sim N(0, \sigma^2_\gamma)$, $\varepsilon_{ij} \sim N(0, \sigma^2)$; age and income standardized
 
 ```{r}
 #| include: false
@@ -935,72 +959,122 @@ car::vif(mod.poor) |>
   knitr::kable(digits = 3, escape = FALSE)
 ```
 
-## Model Effect Size
+## Robustness: Do Random Effects Matter?
+
+Not enough data for random effects on interaction terms. Do random intercepts improve the model?
 
 ```{r}
+#| label: tbl-model-comparison-poor-1
+#| tbl-cap: "Models Comparison (Poor) - OLS"
 #| echo: false
-#| size: "scriptsize"
-mod.null = lmer(Proportion ~ (1 | ID),
-                 data = model.frame(mod.poor))
+#| size: "footnotesize"
 
-kr = KRmodcomp(mod.poor, mod.null)
-
-F_to_omega2(getKR(kr, "Fstat"),
-            df       = getKR(kr, "ndf"),
-            df_error = getKR(kr, "ddf"))
-
-interpret_omega_squared(F_to_omega2(getKR(kr, "Fstat"),
-                                    df       = getKR(kr, "ndf"),
-                                    df_error = getKR(kr, "ddf"))$Omega2_partial,
-                        rules = "cohen1992")
+performance::model_performance(m0) |> knitr::kable(digits=2)
 ```
 
-## ANOVA
+```{r}
+#| label: tbl-model-comparison-poor-2 
+#| tbl-cap: "Models Comparison (Poor) - Random Intercept"
+#| echo: false
+#| size: "footnotesize"
+performance::model_performance(m1) |> knitr::kable(digits=2)
+```
+
+## Robustness: Do Subjects Have Own-Race Bias?
+* How much of the variance is explained by subject own race bias?
+
+:::: {.columns}
+::: {.column width="44%"}
+```{r}
+#| label: tbl-own-race
+#| tbl-cap: !expr 'paste0("Base model vs. Base + subject-target race match ($n$ = ", dplyr::n_distinct(dat.glmm$ID[!is.na(dat.glmm$SubRace)]), ")")'
+#| echo: false
+#| size: "footnotesize"
+
+# Same-race indicator; subjects with no reported race are dropped from BOTH models
+dat.orb = dat.glmm |>
+  filter(!is.na(SubRace)) |>
+  mutate(SameRace = as.integer(as.character(SubRace) == as.character(TargetRace)))
+
+f.reduced = Poor ~ Condition * TargetRace + Age_z + Income_z + Location + (1 | ID)
+f.full    = update(f.reduced, . ~ . + SameRace)                # + own-race indicator
+
+model.reduced = lme4::glmer(f.reduced, family = binomial, data = dat.orb)
+model.full    = lme4::glmer(f.full,    family = binomial, data = dat.orb)
+
+tibble(Model = c("Base", "Base + Same Race"),
+       AIC   = c(AIC(model.reduced), AIC(model.full)),
+       BIC   = c(BIC(model.reduced), BIC(model.full))) |>
+  knitr::kable(col.names = c("Model", "AIC", "BIC"),
+               digits = 1, align = "lcc")
+```
+:::
+::: {.column width="56%"}
+```{r}
+#| label: tbl-own-race-coefs
+#| tbl-cap: "Key coefficients (log-odds of Poor) before and after adding the race-match indicator"
+#| echo: false
+#| size: "footnotesize"
+
+key.terms = c("TargetRaceBlack"                   = "Black",
+              "TargetRaceLatinX"                  = "LatinX",
+              "TargetRaceAsian"                   = "Asian",
+              "Condition3-House:TargetRaceBlack"  = "3H $\\times$ Black",
+              "Condition3-House:TargetRaceLatinX" = "3H $\\times$ LatinX",
+              "Condition3-House:TargetRaceAsian"  = "3H $\\times$ Asian")
+
+tibble(Term = unname(key.terms),
+       Base = lme4::fixef(model.reduced)[names(key.terms)],
+       Full = lme4::fixef(model.full)[names(key.terms)]) |>
+  knitr::kable(col.names = c("Term", "Base", "+ Match"), digits = 2, align = "lcc",
+               escape = FALSE)
+```
+:::
+::::
+
+## Overall Model Inference + Effect Sizes
 
 ```{r}
 #| label: tbl-ANOVA
-#| tbl-cap: "ANOVA (Poor)"
+#| tbl-cap: "ANOVA (Wald $\\chi^2$) and partial $\\omega^2$ effect sizes (Poor)."
 #| echo: false
 #| size: "footnotesize"
-car::Anova(mod.poor) |>
-  as.data.frame() |>
-  tibble::rownames_to_column("Term") |>
-  mutate(Term = pretty.term(Term)) |>
-  knitr::kable(digits = 3, escape = FALSE)
+anova.table(mod.poor)
 ```
 
-## ANOVA (cont.)
-
-```{r}
-#| label: tbl-effect-size
-#| tbl-cap: "Effect Size (Poor)"
-#| echo: false
-#| size: "footnotesize"
-omega_squared(mod.poor, partial = TRUE, ci_method = "kenward") |>
-  mutate(Parameter = pretty.term(Parameter)) |>
-  knitr::kable(digits = 3, escape = FALSE)
-```
-
-## Inference on coefficients
-
-```{r}
-#| include: false
-coefs.poor = data.frame(summary(mod.poor)$coefficients, check.names = FALSE) |>
-  tibble::rownames_to_column("term") |>
-  rename("SE" = "Std. Error",
-         "t"  = "t value") |>
-  mutate(p = 2 * pnorm(-abs(t)))
-```
+## Model Coefficients Agree!
 
 ```{r}
 #| label: tbl-coeffs
-#| tbl-cap: "Inferences about Coefficients (Poor)"
+#| tbl-cap: "Comparison of fixed effect estimates across random intercept logistic regression and random intercept OLS model."
 #| echo: false
 #| size: "footnotesize"
-coefs.poor |>
-  mutate(term = pretty.term(term)) |>
-  knitr::kable(digits = 4, escape = FALSE)
+
+# Put both models' terms on common names (term order and variable names differ between the fits)
+coef.key = function(x) {
+  x = stringr::str_replace_all(x, c("HHIncome_z" = "Income_z"))
+  vapply(strsplit(x, ":", fixed = TRUE), function(v) paste(sort(v), collapse = ":"), "")
+}
+
+coefs.logit = coef(summary(model.glmm))
+coefs.lin   = coef(summary(mod.poor))
+
+logit.tab = tibble(key = coef.key(rownames(coefs.logit)),
+                   b.logit = coefs.logit[, "Estimate"], p.logit = coefs.logit[, "Pr(>|z|)"])
+lin.tab   = tibble(term = rownames(coefs.lin), key = coef.key(rownames(coefs.lin)),
+                   b.lin = coefs.lin[, "Estimate"],
+                   p.lin = 2 * pnorm(-abs(coefs.lin[, "t value"])))          # same p as before
+
+lin.tab |>
+  left_join(logit.tab, by = "key") |>
+  transmute(Term    = pretty.term(term),
+            b.logit, p.logit = scales::pvalue(p.logit),
+            b.lin,   p.lin   = scales::pvalue(p.lin)) |>
+  knitr::kable(col.names = c("Term", "Logistic", "$p$", "Linear", "$p$"),
+               digits = 2, align = "lcccc", escape = FALSE)
 ```
+
+Models agree with respect to direction and significance for our coefficients of interest.
 
 ## Post-hoc testings: Estimated Marginal Means
 
@@ -1030,7 +1104,7 @@ plot.poor |>
 #| tbl-cap: "Condition Differences (3-house minus 2-house) Within Each Target Race"
 #| echo: false
 #| size: "footnotesize"
-pairs.cond.poor <- pairs(emm.poor, by = "TargetRace", reverse = FALSE)
+pairs.cond.poor <- pairs(emm.poor, by = "TargetRace", reverse = TRUE)   # 3-House minus 2-House
 
 pairs.cond.poor <- rbind(pairs.cond.poor, adjust = "holm")
 
@@ -1060,9 +1134,30 @@ ggplot(plot.poor,
   theme_bw()
 ```
 
-# Middle-household 
+# RQ2: Do racial differences explain placement in middle-wealth houses?
 
-## Model Comparison
+## Details
+* Within the 3-House Condition, are some target races (over/under)represented in the middle-wealth placement?
+* Proceed with middle-house proportions?? Need more details here maybe?
+
+:::{.callout-tip title="Linear Mixed Model" icon=false}
+$$
+\begin{aligned}
+Y_{ij} &= (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_i + \beta_2\,\text{Inc}_i + \beta_3\,\text{Loc}_i \\
+&\quad + \boldsymbol{\beta}_{4,5,6}^{\top}\,\mathbf{Race}_{ij} + \varepsilon_{ij}
+\end{aligned}
+$$
+where $Y_{ij}$ is the proportion of child $i$'s placements of race $j$ into the Middle house (3-House children only, so there is no condition term).
+:::
+
+```{r}
+#| include: false
+mod.mid = lmer(Proportion ~ Age_z + Location + HHIncome_z
+                            + TargetRace + (1 | ID),
+                            data = dat.mid)
+```
+
+
 
 ```{r}
 #| include: false
@@ -1076,38 +1171,7 @@ m1 = lmer(Proportion ~ Age_z + Location + HHIncome_z + TargetRace
                        data = dat.mid)
 ```
 
-```{r}
-#| label: tbl-model-comparison-mid-1
-#| tbl-cap: "Models Comparison (Middle) - OLS"
-#| echo: false
-#| size: "footnotesize"
-performance::model_performance(m0) |> knitr::kable(digits = 2)
-```
 
-```{r}
-#| label: tbl-model-comparison-mid-2
-#| tbl-cap: "Models Comparison (Middle) - Random Intercept"
-#| echo: false
-#| size: "footnotesize"
-performance::model_performance(m1) |> knitr::kable(digits = 2)
-```
-
-## Fit LMER
-
-$$
-Y_{ij} = (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_i + \beta_2\,\text{Inc}_i + \beta_3\,\text{Loc}_i + \boldsymbol{\beta}_{4,5,6}^{\top}\,\mathbf{Race}_{ij} + \varepsilon_{ij}
-$$
-
-* $Y_{ij}$: proportion of child $i$'s placements of race $j$ into the Middle house
-* 3-House children only, so there is no condition term
-* $\gamma_i \sim N(0, \sigma^2_\gamma)$, $\varepsilon_{ij} \sim N(0, \sigma^2)$; age and income standardized
-
-```{r}
-#| include: false
-mod.mid = lmer(Proportion ~ Age_z + Location + HHIncome_z
-                            + TargetRace + (1 | ID),
-                            data = dat.mid)
-```
 
 ## Check Conditions For Use
 
@@ -1246,50 +1310,32 @@ car::vif(mod.mid) |>
   knitr::kable(digits = 3, escape = FALSE)
 ```
 
-## Model Effect Size
+## Robustness: Do Random Effects Matter?
 
 ```{r}
+#| label: tbl-model-comparison-mid-1
+#| tbl-cap: "Models Comparison (Middle) - OLS"
 #| echo: false
-#| size: "scriptsize"
-mod.null.mid = lmer(Proportion ~ (1 | ID),
-                    data = model.frame(mod.mid))
+#| size: "footnotesize"
+performance::model_performance(m0) |> knitr::kable(digits = 2)
+```
 
-kr.mid = KRmodcomp(mod.mid, mod.null.mid)
-
-F_to_omega2(getKR(kr.mid, "Fstat"),
-            df       = getKR(kr.mid, "ndf"),
-            df_error = getKR(kr.mid, "ddf"))
-
-interpret_omega_squared(F_to_omega2(getKR(kr.mid, "Fstat"),
-                                    df       = getKR(kr.mid, "ndf"),
-                                    df_error = getKR(kr.mid, "ddf"))$Omega2_partial,
-                        rules = "cohen1992")
+```{r}
+#| label: tbl-model-comparison-mid-2
+#| tbl-cap: "Models Comparison (Middle) - Random Intercept"
+#| echo: false
+#| size: "footnotesize"
+performance::model_performance(m1) |> knitr::kable(digits = 2)
 ```
 
 ## ANOVA
 
 ```{r}
 #| label: tbl-ANOVA-mid
-#| tbl-cap: "ANOVA (Middle)"
+#| tbl-cap: "ANOVA (Wald $\\chi^2$) and partial $\\omega^2$ effect sizes (Middle)."
 #| echo: false
 #| size: "footnotesize"
-car::Anova(mod.mid) |>
-  as.data.frame() |>
-  tibble::rownames_to_column("Term") |>
-  mutate(Term = pretty.term(Term)) |>
-  knitr::kable(digits = 3, escape = FALSE)
-```
-
-## ANOVA (cont.)
-
-```{r}
-#| label: tbl-effect-size-mid
-#| tbl-cap: "Effect Size (Middle)"
-#| echo: false
-#| size: "footnotesize"
-omega_squared(mod.mid, partial = TRUE, ci_method = "kenward") |>
-  mutate(Parameter = pretty.term(Parameter)) |>
-  knitr::kable(digits = 3, escape = FALSE)
+anova.table(mod.mid)
 ```
 
 ## Inference on coefficients
