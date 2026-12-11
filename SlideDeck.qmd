@@ -428,12 +428,21 @@ $$
 where $x_{1ij} = I(\text{3-house})$; income and age are standardized.
 :::
 
-## Conditions For Use
+## Data Details & Conditions For Use
+**Data**
+
+* Trial level: $Y_{ij} = \begin{cases} 1 & \text{if placed Poor} \\ 0 & \text{if placed Middle or Rich} \end{cases}$
+* Standardize age, income; drop missing $\implies N = 71$ children ($1{,}704$ trials)
+    * 2-House: $37$ ($888$); 3-House: $34$ ($816$)
+
+
+
+**Conditions for Use**
 
 * Log-odds linear in predictors
 * **Random intercepts:** $\gamma_i$ approximately normal
 * Little **multicollinearity** 
-* heuristic for enough observations changes for mixed effects?
+* Not enough observations per predictor - check model fit
 
 
 
@@ -448,7 +457,7 @@ y.obs = dat.glmm$Poor
 u.qr  = runif(length(y.obs), min = ifelse(y.obs == 1, 1 - p.hat, 0),
                              max = ifelse(y.obs == 1, 1, 1 - p.hat))
 resid.glmm = tibble(resid = qnorm(u.qr),
-                    eta   = predict(model.glmm, type = "link"))  # fitted log-odds
+                    p.hat = p.hat)                                  # fitted probability
 ```
 
 ```{r}
@@ -460,13 +469,14 @@ resid.glmm = tibble(resid = qnorm(u.qr),
 #| out-width: "95%"
 #| fig-align: center
 
-p.resid = ggplot(resid.glmm, aes(x = eta, y = resid)) +
+p.resid = ggplot(resid.glmm, aes(x = p.hat, y = resid)) +
   geom_point(alpha = 0.2) +
   geom_hline(yintercept = qnorm(c( 0.5)),             # N(0,1) quartiles
              linetype = "dashed", color = "grey30", linewidth = 0.5) +
   geom_quantile(quantiles = c(0.5),                   # fitted quantile curves
                 formula = y ~ poly(x, 2), color = "black", linewidth = 0.8) +
-  labs(x = "Fitted Log-Odds", y = "Quantile Residual",
+  scale_x_continuous(limits = c(0, 1)) +
+  labs(x = "Predicted Probability (Poor)", y = "Quantile Residual",
        title = "Quantile Residuals vs. Fitted") +
   theme_bw(base_size = 14) + theme(panel.grid.minor = element_blank())
 
@@ -739,7 +749,7 @@ tibble(Term     = unname(term.labels[rownames(coefs)]),
 
 * Logistic regression is for binary responses.
 * Multiple observations per race per subject $\implies$ aggregate and compute proportion
-* A linear model might model proportions correctly. If other COU's are met, and coefficients agree with logistic $\dots$ we can just use a linear model!
+* A linear model might model proportions correctly. If other conditions are met, and coefficients agree with logistic $\dots$ we can just use a linear model!
 
 :::{.callout-tip title="Linear Mixed Model" icon=false}
 \vspace{-1.2em}
@@ -1004,52 +1014,70 @@ performance::model_performance(m1) |> knitr::kable(digits=2)
 ```
 
 ## Robustness: Do Subjects Have Own-Race Bias?
-* How much of the variance is explained by subject own race bias?
+
+:::{.callout-tip title="Linear Mixed Model + Race Match" icon=false}
+\vspace{-1.2em}
+\footnotesize
+$$
+\begin{aligned}
+Y_{ij} &= (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_i + \beta_2\,\text{Inc}_i + \beta_3\,\text{Loc}_i + \boldsymbol{\beta}_{4,5,6}^{\top}\,\mathbf{Race}_{ij} \\
+&\quad + \beta_7\,\text{Cond}_i + \boldsymbol{\beta}_{8,9,10}^{\top}\left(\text{Cond}_i \times \mathbf{Race}_{ij}\right) + \beta_{11}\,\text{Match}_{ij} + \varepsilon_{ij}
+\end{aligned}
+$$
+where $\text{Match}_{ij} = I(\text{child } i\text{'s race} = \text{target race } j)$.
+:::
+
+```{r}
+#| include: false
+# Same-race indicator on the Poor proportions; children with no reported race
+# (or missing predictors) are dropped from BOTH models so they are comparable
+dat.orb = dat.poor |>
+  filter(!is.na(SubRace), SubRace != "Not Reported",
+         !is.na(Age_z), !is.na(HHIncome_z)) |>
+  mutate(SameRace = as.integer(as.character(SubRace) == as.character(TargetRace)))
+```
 
 :::: {.columns}
 ::: {.column width="44%"}
 ```{r}
 #| label: tbl-own-race
-#| tbl-cap: !expr 'paste0("Base model vs. Base + subject-target race match ($n$ = ", dplyr::n_distinct(dat.glmm$ID[!is.na(dat.glmm$SubRace)]), ")")'
+#| tbl-cap: !expr 'paste0("Base vs. Base + race match ($n$ = ", dplyr::n_distinct(dat.orb$ID), ")")'
 #| echo: false
-#| size: "footnotesize"
+#| size: "scriptsize"
 
-# Same-race indicator; subjects with no reported race are dropped from BOTH models
-dat.orb = dat.glmm |>
-  filter(!is.na(SubRace)) |>
-  mutate(SameRace = as.integer(as.character(SubRace) == as.character(TargetRace)))
+f.reduced = Proportion ~ Age_z + Location + HHIncome_z + TargetRace * Condition + (1 | ID)
+f.full    = update(f.reduced, . ~ . + SameRace)                # + race-match indicator
 
-f.reduced = Poor ~ Condition * TargetRace + Age_z + Income_z + Location + (1 | ID)
-f.full    = update(f.reduced, . ~ . + SameRace)                # + own-race indicator
+# ML (not REML) so AIC/BIC are comparable across fixed effects
+model.reduced = lme4::lmer(f.reduced, data = dat.orb, REML = FALSE)
+model.full    = lme4::lmer(f.full,    data = dat.orb, REML = FALSE)
 
-model.reduced = lme4::glmer(f.reduced, family = binomial, data = dat.orb)
-model.full    = lme4::glmer(f.full,    family = binomial, data = dat.orb)
-
-tibble(Model = c("Base", "Base + Same Race"),
+tibble(Model = c("Base", "+ Match"),
        AIC   = c(AIC(model.reduced), AIC(model.full)),
        BIC   = c(BIC(model.reduced), BIC(model.full))) |>
-  knitr::kable(col.names = c("Model", "AIC", "BIC"),
-               digits = 1, align = "lcc")
+  knitr::kable(digits = 1, align = "lcc")
 ```
 :::
 ::: {.column width="56%"}
 ```{r}
 #| label: tbl-own-race-coefs
-#| tbl-cap: "Key coefficients (log-odds of Poor) before and after adding the race-match indicator"
+#| tbl-cap: "Key coefficients (proportion Poor)"
 #| echo: false
-#| size: "footnotesize"
+#| size: "scriptsize"
 
 key.terms = c("TargetRaceBlack"                   = "Black",
               "TargetRaceLatinX"                  = "LatinX",
               "TargetRaceAsian"                   = "Asian",
-              "Condition3-House:TargetRaceBlack"  = "3H $\\times$ Black",
-              "Condition3-House:TargetRaceLatinX" = "3H $\\times$ LatinX",
-              "Condition3-House:TargetRaceAsian"  = "3H $\\times$ Asian")
+              "TargetRaceBlack:Condition3-House"  = "3H $\\times$ Black",
+              "TargetRaceLatinX:Condition3-House" = "3H $\\times$ LatinX",
+              "TargetRaceAsian:Condition3-House"  = "3H $\\times$ Asian",
+              "SameRace"                          = "Match")
 
 tibble(Term = unname(key.terms),
        Base = lme4::fixef(model.reduced)[names(key.terms)],
        Full = lme4::fixef(model.full)[names(key.terms)]) |>
-  knitr::kable(col.names = c("Term", "Base", "+ Match"), digits = 2, align = "lcc",
+  mutate(across(c(Base, Full), ~ ifelse(is.na(.x), "", sprintf("%.2f", .x)))) |>  # Match not in Base
+  knitr::kable(col.names = c("Term", "Base", "+ Match"), align = "lcc",
                escape = FALSE)
 ```
 :::
@@ -1099,7 +1127,7 @@ lin.tab |>
 
 Models agree with respect to direction and significance for our coefficients of interest.
 
-## Post-hoc testings: Estimated Marginal Means
+## Post-hoc testing: Estimated Marginal Means
 
 ```{r}
 #| include: false
@@ -1120,7 +1148,7 @@ plot.poor |>
   knitr::kable(digits = 3)
 ```
 
-## Post-hoc testings: Condition Differences
+## Post-hoc testing: Condition Differences
 
 ```{r}
 #| label: tbl-pairs-cond
