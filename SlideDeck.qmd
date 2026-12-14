@@ -56,6 +56,7 @@ library(effectsize)
 library(dplyr) 
 library(GGally)
 library(lme4)
+library(lmerTest)   # masks lme4::lmer; summary() adds Satterthwaite df and p-values
 library(DHARMa)
 library(caret)
 library(emmeans)
@@ -534,7 +535,7 @@ pretty.term = function(x) {
 # ANOVA (Wald chi^2) joined with partial omega^2 (Kenward-Roger) in one table
 anova.table = function(mod) {
   # Overall effect size: partial omega^2 from the full vs. intercept-only F (test itself not reported)
-  mod.null = lme4::lmer(Proportion ~ (1 | ID), data = model.frame(mod))
+  mod.null = lmerTest::lmer(Proportion ~ (1 | ID), data = model.frame(mod))
   kr       = pbkrtest::KRmodcomp(mod, mod.null)
   F.all    = pbkrtest::getKR(kr, "Fstat")
   es.all   = effectsize::F_to_omega2(F.all, df = pbkrtest::getKR(kr, "ndf"),
@@ -600,7 +601,7 @@ for (k in 1:10) {
 
 ```{r}
 #| label: fig-glmm-roc
-#| fig-cap: "Cross Validation ROC Curve"
+#| fig-cap: "Cross Validation ROC Curve, via @proc"
 #| echo: false
 #| fig-width: 4.2
 #| fig-height: 3.8
@@ -762,6 +763,8 @@ $$
 where $Y_{ij}$ is the proportion of child $i$'s placements of race $j$ into the Poor house.
 :::
 
+Model fit with @lmertest (lmer + p-values)
+
 
 ## Cleaning Data
 
@@ -871,6 +874,11 @@ source("plotInfluence.R")
 random.intercepts <- ranef(mod.poor)$ID[[1]]
 ``` 
 
+* No variance observed in random intercepts
+* Insufficient data for random slopes
+
+
+
 ## Marginal Residuals
 
 ```{r}
@@ -933,7 +941,7 @@ cr.resvsfit <- ggplot(data = tibble(cr = conditional.residuals / sigma(mod.poor)
 
 ```{r}
 #| label: fig-cond-residuals
-#| fig-cap: "Conditional Residual Analysis"
+#| fig-cap: "Conditional Residual Analysis, via (dharma) @dharma"
 #| echo: false
 #| fig-width: 8
 #| fig-height: 4
@@ -997,20 +1005,24 @@ car::vif(mod.poor) |>
 Not enough data for random effects on interaction terms. Do random intercepts improve the model?
 
 ```{r}
-#| label: tbl-model-comparison-poor-1
-#| tbl-cap: "Models Comparison (Poor) - OLS"
+#| label: tbl-model-comparison-poor
+#| tbl-cap: "Model comparison (Poor): OLS vs. random intercept per child (both ML)"
 #| echo: false
 #| size: "footnotesize"
 
-performance::model_performance(m0) |> knitr::kable(digits=2)
-```
-
-```{r}
-#| label: tbl-model-comparison-poor-2 
-#| tbl-cap: "Models Comparison (Poor) - Random Intercept"
-#| echo: false
-#| size: "footnotesize"
-performance::model_performance(m1) |> knitr::kable(digits=2)
+# One row per model. Random-intercept model refit with ML so its AIC/BIC are
+# comparable to the OLS model (REML likelihoods are not comparable to lm's)
+m1.ml = suppressMessages(update(m1, REML = FALSE))
+tibble(Model = c("OLS", "Random intercept"),
+       AIC   = c(AIC(m0), AIC(m1.ml)),
+       BIC   = c(BIC(m0), BIC(m1.ml)),
+       RMSE  = c(performance::performance_rmse(m0), performance::performance_rmse(m1.ml)),
+       sd.re = c(NA, attr(lme4::VarCorr(m1.ml)$ID, "stddev")),
+       sigma = c(sigma(m0), sigma(m1.ml))) |>
+  mutate(across(-Model, ~ ifelse(is.na(.x), "--", sprintf("$%.2f$", .x)))) |>  # math mode keeps minus signs attached
+  knitr::kable(col.names = c("Model", "AIC", "BIC", "RMSE",
+                             "$\\hat\\sigma_\\gamma$", "$\\hat\\sigma_\\varepsilon$"),
+               align = "lccccc", escape = FALSE)
 ```
 
 ## Robustness: Do Subjects Have Own-Race Bias?
@@ -1038,7 +1050,7 @@ dat.orb = dat.poor |>
 ```
 
 :::: {.columns}
-::: {.column width="44%"}
+::: {.column width="38%"}
 ```{r}
 #| label: tbl-own-race
 #| tbl-cap: !expr 'paste0("Base vs. Base + race match ($n$ = ", dplyr::n_distinct(dat.orb$ID), ")")'
@@ -1049,8 +1061,8 @@ f.reduced = Proportion ~ Age_z + Location + HHIncome_z + TargetRace * Condition 
 f.full    = update(f.reduced, . ~ . + SameRace)                # + race-match indicator
 
 # ML (not REML) so AIC/BIC are comparable across fixed effects
-model.reduced = lme4::lmer(f.reduced, data = dat.orb, REML = FALSE)
-model.full    = lme4::lmer(f.full,    data = dat.orb, REML = FALSE)
+model.reduced = lmerTest::lmer(f.reduced, data = dat.orb, REML = FALSE)  # lmerTest: summary() reports p-values
+model.full    = lmerTest::lmer(f.full,    data = dat.orb, REML = FALSE)
 
 tibble(Model = c("Base", "+ Match"),
        AIC   = c(AIC(model.reduced), AIC(model.full)),
@@ -1058,7 +1070,7 @@ tibble(Model = c("Base", "+ Match"),
   knitr::kable(digits = 1, align = "lcc")
 ```
 :::
-::: {.column width="56%"}
+::: {.column width="62%"}
 ```{r}
 #| label: tbl-own-race-coefs
 #| tbl-cap: "Key coefficients (proportion Poor)"
@@ -1073,12 +1085,21 @@ key.terms = c("TargetRaceBlack"                   = "Black",
               "TargetRaceAsian:Condition3-House"  = "3H $\\times$ Asian",
               "SameRace"                          = "Match")
 
-tibble(Term = unname(key.terms),
-       Base = lme4::fixef(model.reduced)[names(key.terms)],
-       Full = lme4::fixef(model.full)[names(key.terms)]) |>
-  mutate(across(c(Base, Full), ~ ifelse(is.na(.x), "", sprintf("%.2f", .x)))) |>  # Match not in Base
-  knitr::kable(col.names = c("Term", "Base", "+ Match"), align = "lcc",
-               escape = FALSE)
+# Estimates and p-values straight from summary() (lmerTest, Satterthwaite df)
+coefs.red  = coef(summary(model.reduced))
+coefs.full = coef(summary(model.full))
+
+pick = function(tab, col) unname(tab[, col][names(key.terms)])  # NA where a term is absent (Match in Base)
+
+tibble(Term   = unname(key.terms),
+       b.base = pick(coefs.red,  "Estimate"),
+       p.base = pick(coefs.red,  "Pr(>|t|)"),
+       b.full = pick(coefs.full, "Estimate"),
+       p.full = pick(coefs.full, "Pr(>|t|)")) |>
+  mutate(across(starts_with("b."), ~ ifelse(is.na(.x), "", sprintf("%.2f", .x))),     # Match not in Base
+         across(starts_with("p."), ~ ifelse(is.na(.x), "", scales::pvalue(.x)))) |>
+  knitr::kable(col.names = c("Term", "Base", "$p$", "+ Match", "$p$"),
+               align = "lcccc", escape = FALSE)
 ```
 :::
 ::::
@@ -1114,7 +1135,7 @@ logit.tab = tibble(key = coef.key(rownames(coefs.logit)),
                    b.logit = coefs.logit[, "Estimate"], p.logit = coefs.logit[, "Pr(>|z|)"])
 lin.tab   = tibble(term = rownames(coefs.lin), key = coef.key(rownames(coefs.lin)),
                    b.lin = coefs.lin[, "Estimate"],
-                   p.lin = 2 * pnorm(-abs(coefs.lin[, "t value"])))          # same p as before
+                   p.lin = coefs.lin[, "Pr(>|t|)"])                          # lmerTest (Satterthwaite)
 
 lin.tab |>
   left_join(logit.tab, by = "key") |>
@@ -1127,7 +1148,7 @@ lin.tab |>
 
 Models agree with respect to direction and significance for our coefficients of interest.
 
-## Post-hoc testing: Estimated Marginal Means
+## Post-hoc Testing: Estimated Marginal Means
 
 ```{r}
 #| include: false
@@ -1148,7 +1169,7 @@ plot.poor |>
   knitr::kable(digits = 3)
 ```
 
-## Post-hoc testing: Condition Differences
+## Post-hoc Testing: Condition Differences
 
 ```{r}
 #| label: tbl-pairs-cond
@@ -1166,7 +1187,7 @@ pairs.cond.poor |>
   knitr::kable(digits = 3)
 ```
 
-## Post-hoc testings: EMM Plot
+## Post-hoc Testing: EMM Plot
 
 ```{r}
 #| label: fig-emm
@@ -1189,7 +1210,6 @@ ggplot(plot.poor,
 
 ## Details
 * Within the 3-House Condition, are some target races (over/under)represented in the middle-wealth placement?
-* Proceed with middle-house proportions?? Need more details here maybe?
 
 :::{.callout-tip title="Linear Mixed Model" icon=false}
 $$
@@ -1277,6 +1297,9 @@ Conditions checked for the Middle model:
 #| echo: false
 random.intercepts <- ranef(mod.mid)$ID[[1]]
 ```
+
+* No variance observed in random intercepts
+* Insufficient data for random slopes
 
 ## Marginal Residuals
 
@@ -1402,19 +1425,24 @@ car::vif(mod.mid) |>
 ## Robustness: Do Random Effects Matter?
 
 ```{r}
-#| label: tbl-model-comparison-mid-1
-#| tbl-cap: "Models Comparison (Middle) - OLS"
+#| label: tbl-model-comparison-mid
+#| tbl-cap: "Model comparison (Middle): OLS vs. random intercept per child (both ML)"
 #| echo: false
 #| size: "footnotesize"
-performance::model_performance(m0) |> knitr::kable(digits = 2)
-```
 
-```{r}
-#| label: tbl-model-comparison-mid-2
-#| tbl-cap: "Models Comparison (Middle) - Random Intercept"
-#| echo: false
-#| size: "footnotesize"
-performance::model_performance(m1) |> knitr::kable(digits = 2)
+# One row per model. Random-intercept model refit with ML so its AIC/BIC are
+# comparable to the OLS model (REML likelihoods are not comparable to lm's)
+m1.ml = suppressMessages(update(m1, REML = FALSE))
+tibble(Model = c("OLS", "Random intercept"),
+       AIC   = c(AIC(m0), AIC(m1.ml)),
+       BIC   = c(BIC(m0), BIC(m1.ml)),
+       RMSE  = c(performance::performance_rmse(m0), performance::performance_rmse(m1.ml)),
+       sd.re = c(NA, attr(lme4::VarCorr(m1.ml)$ID, "stddev")),
+       sigma = c(sigma(m0), sigma(m1.ml))) |>
+  mutate(across(-Model, ~ ifelse(is.na(.x), "--", sprintf("$%.2f$", .x)))) |>  # math mode keeps minus signs attached
+  knitr::kable(col.names = c("Model", "AIC", "BIC", "RMSE",
+                             "$\\hat\\sigma_\\gamma$", "$\\hat\\sigma_\\varepsilon$"),
+               align = "lccccc", escape = FALSE)
 ```
 
 ## ANOVA
@@ -1434,8 +1462,8 @@ anova.table(mod.mid)
 coefs.mid = data.frame(summary(mod.mid)$coefficients, check.names = FALSE) |>
   tibble::rownames_to_column("term") |>
   rename("SE" = "Std. Error",
-         "t"  = "t value") |>
-  mutate(p = 2 * pnorm(-abs(t)))
+         "t"  = "t value",
+         "p"  = "Pr(>|t|)")          # lmerTest (Satterthwaite df)
 ```
 
 ```{r}
@@ -1447,6 +1475,17 @@ coefs.mid |>
   mutate(term = pretty.term(term)) |>
   knitr::kable(digits = 4, escape = FALSE)
 ```
+
+## Changes from In-Class
+
+**Judah**
+
+* Fit model on logit transformed proportions $\to$ Logistic regression
+* Random slope on condition $\to$ random intercept
+
+**Le**
+
+* Standardize Age + Income
 
 # References
 
