@@ -763,7 +763,7 @@ $$
 where $Y_{ij}$ is the proportion of child $i$'s placements of race $j$ into the Poor house.
 :::
 
-Model fit with @lmertest (lmer + p-values)
+Model fit with lmertest @lmertest (lmer + p-values)
 
 
 ## Cleaning Data
