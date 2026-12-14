@@ -1086,6 +1086,7 @@ tibble(Term   = unname(key.terms),
 #| include: false
 mod.null.poor = lmer(Proportion ~ (1 | ID),
                 data = dat.poor)
+anova.poor = anova(mod.null.poor, mod.poor)
 ```
 
 ```{r}
@@ -1093,9 +1094,17 @@ mod.null.poor = lmer(Proportion ~ (1 | ID),
 #| tbl-cap: "ANOVA"
 #| echo: false
 #| size: "footnotesize"
-anova(mod.null.poor, mod.poor) |>
+anova.poor |>
   knitr::kable(digits = 3)
 ```
+
+```{r}
+#| include: false
+r2.poor = 1 - exp(-anova.poor$Chisq[2] / nobs(mod.poor))
+size.poor = as.character(effectsize::interpret_r2(r2.poor, rules = "cohen1988"))
+```
+
+Likelihood-ratio $R^2$ = `r sprintf("%.3f", r2.poor)` (`r size.poor`, Cohen 1988)
 
 ## Model Coefficients Agree!
 
@@ -1420,6 +1429,7 @@ car::vif(mod.mid) |>
 #| include: false
 mod.null.mid = lmer(Proportion ~ (1 | ID),
                                 data = dat.mid)
+anova.mid = anova(mod.null.mid, mod.mid) 
 ```
 
 ```{r}
@@ -1427,9 +1437,18 @@ mod.null.mid = lmer(Proportion ~ (1 | ID),
 #| tbl-cap: "ANOVA"
 #| echo: false
 #| size: "footnotesize"
-anova(mod.null.mid, mod.mid) |>
+
+anova.mid|>
   knitr::kable(digits = 3)
 ```
+
+```{r}
+#| include: false
+r2.mid = 1 - exp(-anova.mid$Chisq[2] / nobs(mod.mid))
+size.mid = as.character(effectsize::interpret_r2(r2.mid, rules = "cohen1988"))
+```
+
+Likelihood-ratio $R^2$ = `r sprintf("%.3f", r2.mid)` (`r size.mid`, Cohen 1988)
 
 ## Inference on coefficients
 
