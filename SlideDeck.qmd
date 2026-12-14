@@ -749,10 +749,10 @@ tibble(Term     = unname(term.labels[rownames(coefs)]),
 ## Linear Models for Proportions Can Behave Well
 
 * Logistic regression is for binary responses.
-* Multiple observations per race per subject $\implies$ aggregate and compute proportion
-* A linear model might model proportions correctly. If other conditions are met, and coefficients agree with logistic $\dots$ we can just use a linear model!
+* We can transform these binary responses into continuous responses (although bounded between 0 and 1) and use a mixed effect linear model to model the response.
+* For example, each participant have 6 trials in which they have to classify a White child into different wealth categories. We calculate the **proportion of 6 trials** that the participant placed the target race into the "poor" category. 
 
-:::{.callout-tip title="Linear Mixed Model" icon=false}
+:::{.callout-tip title="Linear Mixed Effect Model" icon=false}
 \vspace{-1.2em}
 $$
 \begin{aligned}
@@ -762,17 +762,6 @@ Y_{ij} &= (\beta_0 + \gamma_i) + \beta_1\,\text{Age}_i + \beta_2\,\text{Inc}_i +
 $$
 where $Y_{ij}$ is the proportion of child $i$'s placements of race $j$ into the Poor house.
 :::
-
-Model fit with lmertest @lmertest (lmer + p-values)
-
-
-## Cleaning Data
-
-* Each child places several targets of each race; we average to the **proportion of a child's placements of a target race into each house**
-* One row per child $\times$ target race, so trials no longer need a binomial model
-* **Poor model:** both conditions; outcome = proportion placed in the Poor house
-* **Middle model:** 3-House condition only; outcome = proportion placed in the Middle house
-* Age and income standardized using one row per child
 
 ```{r}
 #| include: false
@@ -821,15 +810,16 @@ dat.le = dat.le |>
 ```{r}
 #| include: false
 dat.poor = dat.le |>
-  filter(Placement == "Poor")
+  filter(Placement == "Poor") |>
+  drop_na(Age_z, HHIncome_z, Location, Proportion)
 ```
 
 ```{r}
 #| include: false
-dat.mid = dat.le|> filter(Condition == "3-House", Placement == "Middle")
+dat.mid = dat.le|> 
+  filter(Condition == "3-House", Placement == "Middle") |>
+  drop_na(Age_z, HHIncome_z, Location, Proportion)
 ```
-
-
 
 ```{r}
 #| include: false
@@ -854,12 +844,8 @@ mod.poor = lmer(Proportion ~ Age_z + Location + HHIncome_z
 
 ## Check Conditions For Use
 
-Conditions checked for the Poor model:
-
-* **Random intercepts:** $\gamma_i$ approximately normal
-* **Marginal residuals:** each child's residual vector consistent with $N(\mathbf{0}, \Sigma_i)$
-* **Conditional residuals:** approximately normal with constant variance
-* **Multicollinearity:** no inflated variance from correlated predictors
+* Random intercepts, marginal residuals and conditional residuals are approximately normal, centered around 0 and have common variance.
+* Not strong multicollinearity
 
 ```{r}
 #| include: false
@@ -875,9 +861,7 @@ random.intercepts <- ranef(mod.poor)$ID[[1]]
 ``` 
 
 * No variance observed in random intercepts
-* Insufficient data for random slopes
-
-
+* Insufficient data for random slopes (i.e., more random effects than observations)
 
 ## Marginal Residuals
 
@@ -941,7 +925,7 @@ cr.resvsfit <- ggplot(data = tibble(cr = conditional.residuals / sigma(mod.poor)
 
 ```{r}
 #| label: fig-cond-residuals
-#| fig-cap: "Conditional Residual Analysis, via (dharma) @dharma"
+#| fig-cap: "Conditional Residual Analysis"
 #| echo: false
 #| fig-width: 8
 #| fig-height: 4
@@ -1000,29 +984,21 @@ car::vif(mod.poor) |>
   knitr::kable(digits = 3, escape = FALSE)
 ```
 
-## Robustness: Do Random Effects Matter?
+## Model Comparison
 
-Not enough data for random effects on interaction terms. Do random intercepts improve the model?
+Do random intercepts matter?
 
 ```{r}
 #| label: tbl-model-comparison-poor
-#| tbl-cap: "Model comparison (Poor): OLS vs. random intercept per child (both ML)"
+#| tbl-cap: "Model comparison (Poor)"
 #| echo: false
 #| size: "footnotesize"
 
-# One row per model. Random-intercept model refit with ML so its AIC/BIC are
-# comparable to the OLS model (REML likelihoods are not comparable to lm's)
-m1.ml = suppressMessages(update(m1, REML = FALSE))
 tibble(Model = c("OLS", "Random intercept"),
-       AIC   = c(AIC(m0), AIC(m1.ml)),
-       BIC   = c(BIC(m0), BIC(m1.ml)),
-       RMSE  = c(performance::performance_rmse(m0), performance::performance_rmse(m1.ml)),
-       sd.re = c(NA, attr(lme4::VarCorr(m1.ml)$ID, "stddev")),
-       sigma = c(sigma(m0), sigma(m1.ml))) |>
-  mutate(across(-Model, ~ ifelse(is.na(.x), "--", sprintf("$%.2f$", .x)))) |>  # math mode keeps minus signs attached
-  knitr::kable(col.names = c("Model", "AIC", "BIC", "RMSE",
-                             "$\\hat\\sigma_\\gamma$", "$\\hat\\sigma_\\varepsilon$"),
-               align = "lccccc", escape = FALSE)
+       AIC   = c(AIC(m0), AIC(m1)),
+       BIC   = c(BIC(m0), BIC(m1)),
+       RMSE  = c(performance::performance_rmse(m0), performance::performance_rmse(m1))) |>
+  knitr::kable(digits = 3)
 ```
 
 ## Robustness: Do Subjects Have Own-Race Bias?
@@ -1104,14 +1080,21 @@ tibble(Term   = unname(key.terms),
 :::
 ::::
 
-## Overall Model Inference + Effect Sizes
+## ANOVA
+
+```{r}
+#| include: false
+mod.null.poor = lmer(Proportion ~ (1 | ID),
+                data = dat.poor)
+```
 
 ```{r}
 #| label: tbl-ANOVA
-#| tbl-cap: "ANOVA (Wald $\\chi^2$) and partial $\\omega^2$ effect sizes (Poor)."
+#| tbl-cap: "ANOVA"
 #| echo: false
 #| size: "footnotesize"
-anova.table(mod.poor)
+anova(mod.null.poor, mod.poor) |>
+  knitr::kable(digits = 3)
 ```
 
 ## Model Coefficients Agree!
@@ -1147,6 +1130,35 @@ lin.tab |>
 ```
 
 Models agree with respect to direction and significance for our coefficients of interest.
+
+```{r}
+#| include: false
+# 8 EMMs: 2 conditions x 4 target races
+emm.poor = emmeans(mod.poor, ~ Condition * TargetRace,
+                    weights = "proportional",
+                    lmer.df = "kenward-roger")  
+
+plot.poor = as.data.frame(emm.poor)
+```
+
+## Post-hoc Testing: EMM Plot
+
+```{r}
+#| label: fig-emm
+#| fig-cap: "Estimated Proportion by Target Race and Condition"
+#| echo: false
+#| fig-width: 8
+#| fig-height: 4
+#| out-width: "90%"
+#| fig-align: "center"
+ggplot(plot.poor,
+       aes(x = TargetRace, y = emmean, color = Condition, group = Condition)) +
+  geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL),
+                  position = position_dodge(width = 0.4)) +
+  labs(x = "Target race", y = "Estimated marginal mean proportion",
+       color = NULL) +
+  theme_bw()
+```
 
 ## Post-hoc Testing: Estimated Marginal Means
 
@@ -1187,24 +1199,11 @@ pairs.cond.poor |>
   knitr::kable(digits = 3)
 ```
 
-## Post-hoc Testing: EMM Plot
+## Implications
 
-```{r}
-#| label: fig-emm
-#| fig-cap: "Estimated Proportion by Target Race and Condition"
-#| echo: false
-#| fig-width: 8
-#| fig-height: 4
-#| out-width: "90%"
-#| fig-align: "center"
-ggplot(plot.poor,
-       aes(x = TargetRace, y = emmean, color = Condition, group = Condition)) +
-  geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL),
-                  position = position_dodge(width = 0.4)) +
-  labs(x = "Target race", y = "Estimated marginal mean proportion",
-       color = NULL) +
-  theme_bw()
-```
+* There was a statistically discernible interaction effect of Target Race and Condition. Particularly, Black and Asian were placed into the poor-household category in the 2-house condition more than in the 3-house condition. 
+
+* Introducing a middle-class option reduces the magnitude of race-wealth stereotypes about Black and Asian people in children. 
 
 # RQ2: Do racial differences explain placement in middle-wealth houses?
 
@@ -1266,8 +1265,6 @@ patchwork::wrap_plots(p.mid.race, p.mid.age, ncol = 2) +
   theme(plot.title = element_text(face = "bold", size = 13))
 ```
 
-
-
 ```{r}
 #| include: false
 # no mixed effects
@@ -1280,16 +1277,11 @@ m1 = lmer(Proportion ~ Age_z + Location + HHIncome_z + TargetRace
                        data = dat.mid)
 ```
 
-
-
 ## Check Conditions For Use
 
-Conditions checked for the Middle model:
-
-* **Random intercepts:** $\gamma_i$ approximately normal
-* **Marginal residuals:** each child's residual vector consistent with $N(\mathbf{0}, \Sigma_i)$
-* **Conditional residuals:** approximately normal with constant variance
-* **Multicollinearity:** no inflated variance from correlated predictors
+* Random intercepts
+* Marginal and conditional residuals
+* Multicollinearity
 
 ## Random Intercept
 
@@ -1330,7 +1322,7 @@ mr.qq <- histoqq(marg.res$z)
 
 ```{r}
 #| label: fig-marg-residuals-mid
-#| fig-cap: "Marginal Residual Analysis (Middle)"
+#| fig-cap: "Marginal Residual Analysis"
 #| echo: false
 #| fig-width: 5
 #| fig-height: 4
@@ -1363,7 +1355,7 @@ cr.resvsfit <- ggplot(data = tibble(cr = conditional.residuals / sigma(mod.mid),
 
 ```{r}
 #| label: fig-cond-residuals-mid
-#| fig-cap: "Conditional Residual Analysis (Middle)"
+#| fig-cap: "Conditional Residual Analysis"
 #| echo: false
 #| fig-width: 8
 #| fig-height: 4
@@ -1400,7 +1392,7 @@ hetero.plot <- ggplot(simdat, aes(x = pred_rank, y = residual)) +
 
 ```{r}
 #| label: fig-cond-residuals-1-mid
-#| fig-cap: "Simulated Conditional Residual (Middle)"
+#| fig-cap: "Simulated Conditional Residual"
 #| echo: false
 #| fig-width: 5
 #| fig-height: 4
@@ -1422,37 +1414,21 @@ car::vif(mod.mid) |>
   knitr::kable(digits = 3, escape = FALSE)
 ```
 
-## Robustness: Do Random Effects Matter?
-
-```{r}
-#| label: tbl-model-comparison-mid
-#| tbl-cap: "Model comparison (Middle): OLS vs. random intercept per child (both ML)"
-#| echo: false
-#| size: "footnotesize"
-
-# One row per model. Random-intercept model refit with ML so its AIC/BIC are
-# comparable to the OLS model (REML likelihoods are not comparable to lm's)
-m1.ml = suppressMessages(update(m1, REML = FALSE))
-tibble(Model = c("OLS", "Random intercept"),
-       AIC   = c(AIC(m0), AIC(m1.ml)),
-       BIC   = c(BIC(m0), BIC(m1.ml)),
-       RMSE  = c(performance::performance_rmse(m0), performance::performance_rmse(m1.ml)),
-       sd.re = c(NA, attr(lme4::VarCorr(m1.ml)$ID, "stddev")),
-       sigma = c(sigma(m0), sigma(m1.ml))) |>
-  mutate(across(-Model, ~ ifelse(is.na(.x), "--", sprintf("$%.2f$", .x)))) |>  # math mode keeps minus signs attached
-  knitr::kable(col.names = c("Model", "AIC", "BIC", "RMSE",
-                             "$\\hat\\sigma_\\gamma$", "$\\hat\\sigma_\\varepsilon$"),
-               align = "lccccc", escape = FALSE)
-```
-
 ## ANOVA
 
 ```{r}
+#| include: false
+mod.null.mid = lmer(Proportion ~ (1 | ID),
+                                data = dat.mid)
+```
+
+```{r}
 #| label: tbl-ANOVA-mid
-#| tbl-cap: "ANOVA (Wald $\\chi^2$) and partial $\\omega^2$ effect sizes (Middle)."
+#| tbl-cap: "ANOVA"
 #| echo: false
 #| size: "footnotesize"
-anova.table(mod.mid)
+anova(mod.null.mid, mod.mid) |>
+  knitr::kable(digits = 3)
 ```
 
 ## Inference on coefficients
@@ -1463,7 +1439,7 @@ coefs.mid = data.frame(summary(mod.mid)$coefficients, check.names = FALSE) |>
   tibble::rownames_to_column("term") |>
   rename("SE" = "Std. Error",
          "t"  = "t value",
-         "p"  = "Pr(>|t|)")          # lmerTest (Satterthwaite df)
+         "p"  = "Pr(>|t|)")          
 ```
 
 ```{r}
@@ -1486,6 +1462,10 @@ coefs.mid |>
 **Le**
 
 * Standardize Age + Income
+* Choose response variable as proportion of placement in the poor-household category per subject per race
+* EMM comparisons should be between the proportions of poor-household placement in 2-house vs. 3-house condition for each race.
+* Perform chi-square test to see if participant's race is roughly equally distributed across 2 conditions
+* Include an interaction term between TargetRace and Condition in LMER
 
 # References
 
