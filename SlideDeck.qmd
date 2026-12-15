@@ -1144,8 +1144,7 @@ Models agree with respect to direction and significance for our coefficients of 
 #| include: false
 # 8 EMMs: 2 conditions x 4 target races
 emm.poor = emmeans(mod.poor, ~ Condition * TargetRace,
-                    weights = "proportional",
-                    lmer.df = "kenward-roger")  
+                    weights = "proportional")  
 
 plot.poor = as.data.frame(emm.poor)
 ```
@@ -1175,8 +1174,7 @@ ggplot(plot.poor,
 #| include: false
 # 8 EMMs: 2 conditions x 4 target races
 emm.poor = emmeans(mod.poor, ~ Condition * TargetRace,
-                    weights = "proportional",
-                    lmer.df = "kenward-roger")  
+                    weights = "proportional")  
 
 plot.poor = as.data.frame(emm.poor)
 ```
@@ -1209,6 +1207,12 @@ pairs.cond.poor |>
 ```
 
 ## Implications
+
+* ## Implications
+
+* In the 2-house condition, changing from White to any other target race increases the proportion of placement in the poor-household category.
+
+* In the 2-house condition, changing from White to any other target race increases the proportion of placement in the poor-household category.
 
 * There was a statistically discernible interaction effect of Target Race and Condition. Particularly, Black and Asian were placed into the poor-household category in the 2-house condition more than in the 3-house condition. 
 
